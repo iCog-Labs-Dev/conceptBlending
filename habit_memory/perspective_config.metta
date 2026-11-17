@@ -1,0 +1,22 @@
+; Initial vocabulary and relation classification.
+; ingestion; lookup functions accept any configuration AtomSpace.
+(Perspective taxonomic)
+(Perspective structural)
+(Perspective functional)
+(Perspective causal)
+(Perspective procedural)
+(Perspective spatial)
+(Perspective descriptive)
+(Perspective general)
+
+(RelationPerspective IsA taxonomic)
+(RelationPerspective PartOf structural)
+(RelationPerspective HasA structural)
+(RelationPerspective UsedFor functional)
+(RelationPerspective CapableOf functional)
+(RelationPerspective Causes causal)
+(RelationPerspective HasPrerequisite procedural)
+(RelationPerspective HasSubevent procedural)
+(RelationPerspective LocatedAt spatial)
+(RelationPerspective HasProperty descriptive)
+(RelationPerspective RelatedTo general)
