@@ -78,3 +78,50 @@ Run validation from `PeTTa/`:
 sh run.sh ../habit_memory/tests/observations_tests.metta
 sh run.sh ../habit_memory/tests/perspectives_tests.metta
 ```
+
+## Import Concept AtomSpace assertions
+
+Also import `concept_import.metta`, then supply separate vocabulary and
+assertion spaces (or the same space for both):
+
+```metta
+!(import! &self concept_import)
+!(import-concept-atomspace! &observations &config &concepts &assertions concept-kb-v1)
+```
+
+The importer visits only relation names in the configuration, deduplicates
+identical assertions, and emits one observation per configured perspective.
+Return values report `Stored`, `Duplicate`, or `Skipped` for each assertion.
+`import-habit-assertion!` additionally supports importing one supplied assertion:
+
+```metta
+!(import-habit-assertion! &observations &config &concepts concept-kb-v1
+    UsedFor knife cutting)
+```
+
+The vocabulary recognizes symbolic endpoints of binary facts and explicit
+`(Concept name)` / `(Property name)` declarations. Directed `FormOf` and
+`Synonym` edges resolve an alias to a preferred target, recursively. Multiple
+distinct targets, cycles, or unknown endpoints are flagged without writing
+observations. This is a conservative directed-alias policy, not a general
+equivalence-class resolver; a symmetric synonym graph needs a preferred-target
+normalization policy before import. Concept/property atoms retain their names;
+this step does not add a role-classification schema.
+
+Stable source IDs join dataset namespace, original relation, and original
+endpoints using `|`; observation IDs also include the perspective. Input symbols
+containing `|` are rejected to avoid key collisions. Keep the dataset namespace
+stable across reimports. Distinct original assertions retain separate provenance
+even when canonicalization gives them the same endpoints. Metadata weights are
+ignored: an assertion is one bootstrap evidence unit, not a corpus frequency.
+Lexical edges guide canonicalization but are not observations unless explicitly
+mapped in configuration. Relation names are matched exactly; source-specific
+spellings such as `hasproperty` need an explicit mapping or upstream normalization.
+
+This step imports already-loaded spaces; it neither downloads a corpus nor
+connects persistent PathMap storage. The full evidence dataset is absent in
+this checkout; tests cover the checked-in extraction fixture and synthetic cases.
+
+```sh
+sh run.sh ../habit_memory/tests/concept_import_tests.metta
+```
