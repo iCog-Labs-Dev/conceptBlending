@@ -1,7 +1,9 @@
 use perspective_pathmap_prototype::overlay::{FactKey, OverlayAction, OverlayStore};
 use perspective_pathmap_prototype::snapshot::SnapshotManager;
-use perspective_pathmap_prototype::{ImmutableShardStore, MappedShardIndex, ResultRow};
-use std::collections::HashMap;
+use perspective_pathmap_prototype::{
+    ImmutableShardStore, MappedShardIndex, ResultRow, VisitControl,
+};
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ffi::{CStr, CString};
 use std::io;
@@ -100,6 +102,82 @@ fn with_index(
                 .merge_matching(perspective, rows.clone(), |key| scope.matches(key))
         })
         .unwrap_or(rows))
+}
+
+fn with_index_visit(
+    handle: &str,
+    perspective: &str,
+    scope: QueryScope<'_>,
+    query: impl FnOnce(
+        &MappedShardIndex,
+        &mut dyn FnMut(ResultRow) -> io::Result<VisitControl>,
+    ) -> io::Result<VisitControl>,
+    mut visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+) -> Result<VisitControl, String> {
+    let mut registry = registry()
+        .lock()
+        .map_err(|_| "index registry is poisoned".to_owned())?;
+    let registered = registry
+        .indexes
+        .get_mut(handle)
+        .ok_or_else(|| format!("unknown index handle: {handle}"))?;
+    if registered.store.is_none() {
+        registered.store = Some(
+            ImmutableShardStore::open_with_capacity(&registered.root, registered.cache_capacity)
+                .map_err(|error| format!("failed to open immutable index: {error}"))?,
+        );
+    }
+
+    // The overlay is expected to remain small relative to the immutable source snapshot. Keep
+    // only its matching logical keys in memory; base rows continue directly from the mapped trie.
+    let mut shadowed = HashSet::new();
+    let mut overlay_rows = Vec::new();
+    if let Some(overlay) = registered.overlay.as_ref() {
+        for entry in overlay.overlay().entries() {
+            let (key, row) = match &entry.action {
+                OverlayAction::Upsert { fact } => (&fact.key, Some(fact.to_result_row())),
+                OverlayAction::Retract { key, .. } => (key, None),
+            };
+            if key.perspective == perspective && scope.matches(key) {
+                shadowed.insert(key.clone());
+                if let Some(row) = row {
+                    overlay_rows.push((key.clone(), row));
+                }
+            }
+        }
+    }
+    overlay_rows.sort_by(|left, right| left.0.cmp(&right.0));
+
+    let shard = registered
+        .store
+        .as_ref()
+        .unwrap()
+        .load(perspective)
+        .map_err(|error| format!("failed to load perspective {perspective}: {error}"))?;
+    let shard = shard
+        .lock()
+        .map_err(|_| format!("mapped shard lock is poisoned: {perspective}"))?;
+    let mut previous_key = None;
+    let outcome = query(&shard, &mut |row| {
+        let key = FactKey::from_row(perspective, &row);
+        if shadowed.contains(&key) || previous_key.as_ref() == Some(&key) {
+            return Ok(VisitControl::Continue);
+        }
+        previous_key = Some(key);
+        visitor(row)
+    })
+    .map_err(|error| format!("mapped query failed: {error}"))?;
+    if outcome == VisitControl::Stop {
+        return Ok(outcome);
+    }
+    for (_, row) in overlay_rows {
+        if visitor(row).map_err(|error| format!("result visitor failed: {error}"))?
+            == VisitControl::Stop
+        {
+            return Ok(VisitControl::Stop);
+        }
+    }
+    Ok(VisitControl::Continue)
 }
 
 fn safe_atom(value: &str) -> String {
@@ -386,6 +464,7 @@ fn execute(command: &str, input: &str) -> Result<String, String> {
     }
 }
 
+#[cfg(test)]
 fn query_rows(command: &str, input: &str) -> Result<Vec<ResultRow>, String> {
     let command = command.strip_suffix("-detailed").unwrap_or(command);
     match command {
@@ -429,6 +508,63 @@ fn query_rows(command: &str, input: &str) -> Result<Vec<ResultRow>, String> {
                 parts[1],
                 QueryScope::Specification { concept: parts[2] },
                 |index| index.build_specification(parts[2]),
+            )
+        }
+        _ => Err(format!("command does not return rows: {command}")),
+    }
+}
+
+fn visit_query_rows(
+    command: &str,
+    input: &str,
+    visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+) -> Result<VisitControl, String> {
+    let command = command.strip_suffix("-detailed").unwrap_or(command);
+    match command {
+        "query-algebra" => {
+            let parts = fields(input, 4)?;
+            with_index_visit(
+                parts[0],
+                parts[1],
+                QueryScope::Algebra {
+                    concept: parts[2],
+                    family: parts[3],
+                },
+                |index, visitor| index.visit_algebra(parts[2], parts[3], visitor),
+                visitor,
+            )
+        }
+        "query-properties" => {
+            let parts = fields(input, 3)?;
+            with_index_visit(
+                parts[0],
+                parts[1],
+                QueryScope::Properties { concept: parts[2] },
+                |index, visitor| index.visit_properties(parts[1], parts[2], visitor),
+                visitor,
+            )
+        }
+        "query-worlds" => {
+            let parts = fields(input, 4)?;
+            with_index_visit(
+                parts[0],
+                parts[1],
+                QueryScope::Worlds {
+                    concept: parts[2],
+                    property: parts[3],
+                },
+                |index, visitor| index.visit_worlds(parts[1], parts[2], parts[3], visitor),
+                visitor,
+            )
+        }
+        "build-specification" => {
+            let parts = fields(input, 3)?;
+            with_index_visit(
+                parts[0],
+                parts[1],
+                QueryScope::Specification { concept: parts[2] },
+                |index, visitor| index.visit_specification(parts[2], visitor),
+                visitor,
             )
         }
         _ => Err(format!("command does not return rows: {command}")),
@@ -551,6 +687,19 @@ pub extern "C" fn rust_pathmap_kb_visit(
     visitor: Option<RowVisitor>,
     context: *mut c_void,
 ) -> *mut c_char {
+    rust_pathmap_kb_visit_limited(command, input, 0, visitor, context)
+}
+
+/// Streams at most `max_rows` directly from the mapped shard into `visitor`. A zero limit keeps
+/// the original unbounded ABI behavior. A nonzero limit stops trie traversal after the final row.
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_pathmap_kb_visit_limited(
+    command: *const c_char,
+    input: *const c_char,
+    max_rows: u64,
+    visitor: Option<RowVisitor>,
+    context: *mut c_void,
+) -> *mut c_char {
     if command.is_null() || input.is_null() || visitor.is_none() {
         return c_string("ERR: invalid typed-query argument".to_owned());
     }
@@ -564,12 +713,19 @@ pub extern "C" fn rust_pathmap_kb_visit(
     };
     let visitor = visitor.unwrap();
     match std::panic::catch_unwind(|| -> Result<(), String> {
-        for row in query_rows(command, input)? {
-            let view = RowView::new(&row)?;
+        let mut delivered = 0u64;
+        visit_query_rows(command, input, |row| {
+            let view = RowView::new(&row).map_err(io::Error::other)?;
             if unsafe { visitor(context, &view) } == 0 {
-                return Err("Prolog rejected a result row".to_owned());
+                return Err(io::Error::other("Prolog rejected a result row"));
             }
-        }
+            delivered += 1;
+            Ok(if max_rows != 0 && delivered >= max_rows {
+                VisitControl::Stop
+            } else {
+                VisitControl::Continue
+            })
+        })?;
         Ok(())
     }) {
         Ok(Ok(())) => std::ptr::null_mut(),
@@ -834,7 +990,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rows[0].feature, "machine");
-        assert_eq!(execute("cache-stats", &handle).unwrap(), "(cache-stats 0 1 0 1 1)");
+        assert_eq!(
+            execute("cache-stats", &handle).unwrap(),
+            "(cache-stats 0 1 0 1 1)"
+        );
         execute("close", &handle).unwrap();
         fs::remove_dir_all(root).unwrap();
     }

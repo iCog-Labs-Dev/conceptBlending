@@ -23,6 +23,13 @@ pathmap_typed(Command, Fields, Result) :-
     ;  throw(error(pathmap_kb_error("typed query failed"), _))
     ).
 
+pathmap_typed_limited(Command, Fields, Limit, Result) :-
+    pathmap_request(Fields, Request),
+    ( pathmap_kb_typed_limited(Command, Request, Limit, Result)
+    -> true
+    ;  throw(error(pathmap_kb_error("bounded typed query failed"), _))
+    ).
+
 'pathmap-open!'(Handle, Root, Result) :-
     pathmap_request([Handle, Root], Request),
     pathmap_kb("open", Request, Response),
@@ -84,6 +91,18 @@ pathmap_typed(Command, Fields, Result) :-
 
 'pathmap-build-specification'(Handle, Perspective, Concept, Result) :-
     pathmap_typed("build-specification", [Handle, Perspective, Concept], Result).
+
+'pathmap-query-algebra-limited'(Handle, Perspective, Concept, Family, Limit, Result) :-
+    pathmap_typed_limited("query-algebra", [Handle, Perspective, Concept, Family], Limit, Result).
+
+'pathmap-query-properties-limited'(Handle, Perspective, Concept, Limit, Result) :-
+    pathmap_typed_limited("query-properties", [Handle, Perspective, Concept], Limit, Result).
+
+'pathmap-query-worlds-limited'(Handle, Perspective, Concept, Property, Limit, Result) :-
+    pathmap_typed_limited("query-worlds", [Handle, Perspective, Concept, Property], Limit, Result).
+
+'pathmap-build-specification-limited'(Handle, Perspective, Concept, Limit, Result) :-
+    pathmap_typed_limited("build-specification", [Handle, Perspective, Concept], Limit, Result).
 
 'pathmap-query-algebra-detailed'(Handle, Perspective, Concept, Family, Result) :-
     pathmap_typed("query-algebra-detailed", [Handle, Perspective, Concept, Family], Result).

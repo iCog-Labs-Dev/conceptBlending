@@ -40,8 +40,14 @@ PeTTa functions:
 !(pathmap-query-properties spec-kb descriptive_property a2)
 !(pathmap-query-worlds spec-kb descriptive_property a2 cardiology)
 !(pathmap-build-specification spec-kb descriptive_property a2)
+!(pathmap-build-specification-limited spec-kb descriptive_property a2 1000)
 !(pathmap-close! spec-kb)
 ```
+
+Every typed query also has a `-limited` form whose penultimate argument is the maximum number of
+rows to return. A limit stops mapped-trie traversal immediately after that row; it does not first
+construct the complete result in Rust. This is useful for exploratory or potentially broad
+queries. The original functions remain unbounded and API-compatible.
 
 `pathmap-open-cached!` sets a per-handle shard limit. The stats tuple reports cache hits, loads,
 evictions, resident shards, and capacity, which makes memory-bound behavior directly testable.
@@ -81,17 +87,17 @@ algorithms that need to customize or combine only part of the specification.
 
 ## Hot-path design
 
-Queries use a typed Rust-to-SWI callback. Rust returns each row as borrowed byte slices and
-numeric truth values, and the C shim constructs the PeTTa list directly. This avoids formatting
-the full result as MeTTa text and parsing it again in Prolog. Predicate, axiom, and operation
-payloads still require `sread/2`; their parsed terms are recorded in a process-wide cache keyed by
-payload text, so a shared signature is parsed once even when it occurs in several perspective
-shards.
+Queries use a typed Rust-to-SWI callback. The mapped trie emits one decoded row at a time as
+borrowed byte slices and numeric truth values, and the C shim constructs the PeTTa list directly.
+Rust therefore does not allocate a result-sized `Vec` before delivery. Predicate, axiom, and
+operation payloads still require `sread/2`; their parsed terms are recorded in a process-wide cache
+keyed by payload text, so a shared signature is parsed once even when it occurs in several
+perspective shards.
 
-Each open handle also owns one Rust `Index`. The first perspective loads the global symbol and
-payload dictionaries; later perspectives attach only their PathMaps to that same index. This is
-important for full builds because it prevents every perspective from holding another copy of the
-global dictionaries.
+Each open handle owns an `ImmutableShardStore`. Its shared symbol and payload dictionaries remain
+memory-mapped, and its bounded LRU maps perspective shards only when queried. Mutable-overlay keys
+are prepared separately: shadowed base rows are skipped during traversal and effective overlay
+upserts are emitted deterministically afterward, without materializing the immutable result set.
 
 On the 24-row `descriptive_property/a2` sample index, the warm fused query measured about 20 us,
 versus about 1,276 us through the original text bridge and about 8 us for the Rust-only query.

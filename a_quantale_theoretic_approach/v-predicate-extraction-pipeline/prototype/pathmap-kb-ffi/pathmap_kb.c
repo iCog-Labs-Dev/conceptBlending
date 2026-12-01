@@ -35,6 +35,9 @@ typedef int (*row_visitor_t)(void *context, const row_view_t *row);
 
 extern char *rust_pathmap_kb_visit(const char *command, const char *input,
                                    row_visitor_t visitor, void *context);
+extern char *rust_pathmap_kb_visit_limited(const char *command, const char *input,
+                                           uint64_t max_rows,
+                                           row_visitor_t visitor, void *context);
 
 typedef struct {
     term_t groups[6];
@@ -311,8 +314,8 @@ static foreign_t pl_pathmap_kb(term_t command_term, term_t input_term,
     return unified;
 }
 
-static foreign_t pl_pathmap_kb_typed(term_t command_term, term_t input_term,
-                                     term_t output_term)
+static foreign_t pathmap_kb_typed_impl(term_t command_term, term_t input_term,
+                                       uint64_t max_rows, term_t output_term)
 {
     char *command;
     char *input;
@@ -343,7 +346,8 @@ static foreign_t pl_pathmap_kb_typed(term_t command_term, term_t input_term,
     context.sread = PL_predicate("sread", 2, NULL);
     context.detailed = strstr(command, "-detailed") != NULL;
 
-    char *error = rust_pathmap_kb_visit(command, input, visit_row, &context);
+    char *error = rust_pathmap_kb_visit_limited(command, input, max_rows,
+                                                visit_row, &context);
     if (error) {
         PL_warning("%s", error);
         rust_pathmap_kb_string_free(error);
@@ -376,8 +380,29 @@ static foreign_t pl_pathmap_kb_typed(term_t command_term, term_t input_term,
     return PL_unify(output_term, context.flat);
 }
 
+static foreign_t pl_pathmap_kb_typed(term_t command_term, term_t input_term,
+                                     term_t output_term)
+{
+    return pathmap_kb_typed_impl(command_term, input_term, 0, output_term);
+}
+
+static foreign_t pl_pathmap_kb_typed_limited(term_t command_term,
+                                             term_t input_term,
+                                             term_t limit_term,
+                                             term_t output_term)
+{
+    int64_t limit;
+    if (!PL_get_int64(limit_term, &limit) || limit < 0) {
+        return PL_type_error("non_negative_integer", limit_term);
+    }
+    return pathmap_kb_typed_impl(command_term, input_term, (uint64_t)limit,
+                                 output_term);
+}
+
 install_t install(void)
 {
     PL_register_foreign("pathmap_kb", 3, pl_pathmap_kb, 0);
     PL_register_foreign("pathmap_kb_typed", 3, pl_pathmap_kb_typed, 0);
+    PL_register_foreign("pathmap_kb_typed_limited", 4,
+                        pl_pathmap_kb_typed_limited, 0);
 }

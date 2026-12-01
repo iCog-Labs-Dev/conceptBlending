@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 pub const OVERLAY_FORMAT_VERSION: &str = "pathmap-overlay/1";
 
 /// Stable logical identity independent of evidence and truth-value updates.
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct FactKey {
     pub perspective: String,
     pub concept: String,
