@@ -128,6 +128,7 @@ jobs:
           a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_openmath_adapter.py \
           a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_source_acquisition.py \
           a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_ingestion_orchestrator.py \
+          a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_streaming_publication.py \
           a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_acceptance_scenario.py \
           a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_pathmap_kb_integration.py \
           a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_pathmap_kb_evaluation.py \
@@ -146,11 +147,15 @@ jobs:
           --output-dir /tmp/ci_kb_output \
           --verbose
         
-        # Assert output files exist and are non-empty
-        test -s /tmp/ci_kb_output/AlgebraicSpecificationKB.metta
-        test -s /tmp/ci_kb_output/PropertyWorldKB.metta
-        test -s /tmp/ci_kb_output/run_manifest.json
+        # Assert output files exist and are non-empty under current generation symlink
+        test -L /tmp/ci_kb_output/current
+        test -s /tmp/ci_kb_output/current/canonical_records.jsonl
+        test -s /tmp/ci_kb_output/current/V_CASL_Facts.metta
+        test -s /tmp/ci_kb_output/current/V_PropertyWorldKB.metta
+        test -s /tmp/ci_kb_output/current/AlgebraicSpecificationKB.metta
+        test -s /tmp/ci_kb_output/current/PropertyWorldKB.metta
+        test -s /tmp/ci_kb_output/current/run_manifest.json
         
-        # Verify manifest status
-        python3 -c "import json; m=json.load(open('/tmp/ci_kb_output/run_manifest.json')); assert m['validation']['status'] == 'PASSED', 'Manifest validation failed'"
+        # Verify manifest status and generation
+        python3 -c "import json; m=json.load(open('/tmp/ci_kb_output/current/run_manifest.json')); assert m['validation']['status'] == 'PASSED', 'Manifest validation failed'; assert m['summary']['total_jsonl_facts'] > 0, 'Empty manifest count'; assert m.get('generation'), 'Missing generation id'"
         echo "Ingestion Smoke Test Succeeded!"
