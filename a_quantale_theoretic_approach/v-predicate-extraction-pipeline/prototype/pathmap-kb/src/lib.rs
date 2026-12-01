@@ -101,6 +101,13 @@ struct MappedMap {
     values: Mmap,
 }
 
+/// Controls a mapped query without requiring the caller to materialize all matching rows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VisitControl {
+    Continue,
+    Stop,
+}
+
 impl MappedMap {
     fn open(directory: &Path, metadata: &shard_format::MapMetadata) -> io::Result<Self> {
         let tree = ArenaCompactTree::open_mmap(directory.join(&metadata.act_file))?;
@@ -138,13 +145,28 @@ impl MappedMap {
         prefix: &[u8],
         mut decode: impl FnMut(&[u8], RecordValue) -> ResultRow,
     ) -> io::Result<Vec<ResultRow>> {
-        let mut zipper = self.tree.read_zipper_at_path_u64(prefix);
         let mut rows = Vec::new();
+        self.visit_at(prefix, &mut decode, |row| {
+            rows.push(row);
+            Ok(VisitControl::Continue)
+        })?;
+        Ok(rows)
+    }
+
+    fn visit_at(
+        &self,
+        prefix: &[u8],
+        mut decode: impl FnMut(&[u8], RecordValue) -> ResultRow,
+        mut visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+    ) -> io::Result<VisitControl> {
+        let mut zipper = self.tree.read_zipper_at_path_u64(prefix);
         while zipper.to_next_val() {
             let value = self.value(*zipper.val().unwrap())?;
-            rows.push(decode(zipper.path(), value));
+            if visitor(decode(zipper.path(), value))? == VisitControl::Stop {
+                return Ok(VisitControl::Stop);
+            }
         }
-        Ok(rows)
+        Ok(VisitControl::Continue)
     }
 }
 
@@ -437,13 +459,27 @@ impl MappedShardIndex {
     }
 
     pub fn query_properties(&self, perspective: &str, concept: &str) -> io::Result<Vec<ResultRow>> {
+        let mut rows = Vec::new();
+        self.visit_properties(perspective, concept, |row| {
+            rows.push(row);
+            Ok(VisitControl::Continue)
+        })?;
+        Ok(rows)
+    }
+
+    pub fn visit_properties(
+        &self,
+        perspective: &str,
+        concept: &str,
+        mut visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+    ) -> io::Result<VisitControl> {
         self.require_perspective(perspective)?;
         let mut prefix = Vec::with_capacity(9);
         push_id(&mut prefix, stable_id(concept));
         prefix.push(PROPERTY);
-        Ok(self
-            .primary
-            .rows_at(&prefix, |key, value| ResultRow {
+        self.primary.visit_at(
+            &prefix,
+            |key, value| ResultRow {
                 concept: concept.to_owned(),
                 family: "property",
                 feature: self.symbol(id_at(key, 0)),
@@ -460,10 +496,15 @@ impl MappedShardIndex {
                 origin: origin_name(value.origin),
                 payload_provenance: None,
                 payload_origin: None,
-            })?
-            .into_iter()
-            .filter(|row| row.world.is_none())
-            .collect())
+            },
+            |row| {
+                if row.world.is_some() {
+                    Ok(VisitControl::Continue)
+                } else {
+                    visitor(row)
+                }
+            },
+        )
     }
 
     pub fn query_worlds(
@@ -472,31 +513,50 @@ impl MappedShardIndex {
         concept: &str,
         property: &str,
     ) -> io::Result<Vec<ResultRow>> {
+        let mut rows = Vec::new();
+        self.visit_worlds(perspective, concept, property, |row| {
+            rows.push(row);
+            Ok(VisitControl::Continue)
+        })?;
+        Ok(rows)
+    }
+
+    pub fn visit_worlds(
+        &self,
+        perspective: &str,
+        concept: &str,
+        property: &str,
+        visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+    ) -> io::Result<VisitControl> {
         self.require_perspective(perspective)?;
         let mut prefix = Vec::with_capacity(18);
         push_id(&mut prefix, stable_id(concept));
         prefix.push(PROPERTY);
         push_id(&mut prefix, stable_id(property));
         prefix.push(PROPERTY_WORLD);
-        self.primary.rows_at(&prefix, |key, value| ResultRow {
-            concept: concept.to_owned(),
-            family: "property-world",
-            feature: property.to_owned(),
-            world: Some(self.symbol(id_at(key, 0))),
-            payload: None,
-            evidence: self.symbol(value.evidence),
-            strength: value.strength as f32 / 1000.0,
-            confidence: value.confidence as f32 / 1000.0,
-            payload_strength: None,
-            payload_confidence: None,
-            payload_evidence: None,
-            evaluation_perspective: (value.world_perspective != 0)
-                .then(|| self.symbol(value.world_perspective)),
-            provenance: self.payload(value.provenance),
-            origin: origin_name(value.origin),
-            payload_provenance: None,
-            payload_origin: None,
-        })
+        self.primary.visit_at(
+            &prefix,
+            |key, value| ResultRow {
+                concept: concept.to_owned(),
+                family: "property-world",
+                feature: property.to_owned(),
+                world: Some(self.symbol(id_at(key, 0))),
+                payload: None,
+                evidence: self.symbol(value.evidence),
+                strength: value.strength as f32 / 1000.0,
+                confidence: value.confidence as f32 / 1000.0,
+                payload_strength: None,
+                payload_confidence: None,
+                payload_evidence: None,
+                evaluation_perspective: (value.world_perspective != 0)
+                    .then(|| self.symbol(value.world_perspective)),
+                provenance: self.payload(value.provenance),
+                origin: origin_name(value.origin),
+                payload_provenance: None,
+                payload_origin: None,
+            },
+            visitor,
+        )
     }
 
     pub fn query_property_name(&self, property: &str) -> io::Result<Vec<ResultRow>> {
@@ -524,51 +584,69 @@ impl MappedShardIndex {
     }
 
     pub fn query_algebra(&self, concept: &str, family: &str) -> io::Result<Vec<ResultRow>> {
+        let mut rows = Vec::new();
+        self.visit_algebra(concept, family, |row| {
+            rows.push(row);
+            Ok(VisitControl::Continue)
+        })?;
+        Ok(rows)
+    }
+
+    pub fn visit_algebra(
+        &self,
+        concept: &str,
+        family: &str,
+        visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+    ) -> io::Result<VisitControl> {
         let tag = match family {
             "sort" => SORT,
             "operation" => OPERATION,
             "predicate" => PREDICATE,
             "axiom" => AXIOM,
-            _ => return Ok(vec![]),
+            _ => return Ok(VisitControl::Continue),
         };
         let mut prefix = Vec::with_capacity(9);
         push_id(&mut prefix, stable_id(concept));
         prefix.push(tag);
-        self.primary.rows_at(&prefix, |key, value| {
-            let feature_id = id_at(key, 0);
-            ResultRow {
-                concept: concept.to_owned(),
-                family: match tag {
-                    SORT => "sort",
-                    OPERATION => "operation",
-                    PREDICATE => "predicate",
-                    AXIOM => "axiom",
-                    _ => unreachable!(),
-                },
-                feature: self
-                    .symbols
-                    .get(feature_id)
-                    .or_else(|| self.payloads.get(feature_id))
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("#{feature_id:016x}")),
-                world: None,
-                payload: self.payload(value.payload),
-                evidence: self.symbol(value.evidence),
-                strength: value.strength as f32 / 1000.0,
-                confidence: value.confidence as f32 / 1000.0,
-                payload_strength: (value.payload_strength != 0)
-                    .then_some(value.payload_strength as f32 / 1000.0),
-                payload_confidence: (value.payload_confidence != 0)
-                    .then_some(value.payload_confidence as f32 / 1000.0),
-                payload_evidence: (value.payload_evidence != 0)
-                    .then(|| self.symbol(value.payload_evidence)),
-                evaluation_perspective: None,
-                provenance: self.payload(value.provenance),
-                origin: origin_name(value.origin),
-                payload_provenance: self.payload(value.payload_provenance),
-                payload_origin: origin_name(value.payload_origin),
-            }
-        })
+        self.primary.visit_at(
+            &prefix,
+            |key, value| {
+                let feature_id = id_at(key, 0);
+                ResultRow {
+                    concept: concept.to_owned(),
+                    family: match tag {
+                        SORT => "sort",
+                        OPERATION => "operation",
+                        PREDICATE => "predicate",
+                        AXIOM => "axiom",
+                        _ => unreachable!(),
+                    },
+                    feature: self
+                        .symbols
+                        .get(feature_id)
+                        .or_else(|| self.payloads.get(feature_id))
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("#{feature_id:016x}")),
+                    world: None,
+                    payload: self.payload(value.payload),
+                    evidence: self.symbol(value.evidence),
+                    strength: value.strength as f32 / 1000.0,
+                    confidence: value.confidence as f32 / 1000.0,
+                    payload_strength: (value.payload_strength != 0)
+                        .then_some(value.payload_strength as f32 / 1000.0),
+                    payload_confidence: (value.payload_confidence != 0)
+                        .then_some(value.payload_confidence as f32 / 1000.0),
+                    payload_evidence: (value.payload_evidence != 0)
+                        .then(|| self.symbol(value.payload_evidence)),
+                    evaluation_perspective: None,
+                    provenance: self.payload(value.provenance),
+                    origin: origin_name(value.origin),
+                    payload_provenance: self.payload(value.payload_provenance),
+                    payload_origin: origin_name(value.payload_origin),
+                }
+            },
+            visitor,
+        )
     }
 
     pub fn query_perspective_relations(&self, family: &str) -> io::Result<Vec<ResultRow>> {
@@ -599,16 +677,40 @@ impl MappedShardIndex {
     }
 
     pub fn build_specification(&self, concept: &str) -> io::Result<Vec<ResultRow>> {
-        let properties = self.query_properties(&self.perspective, concept)?;
         let mut rows = Vec::new();
-        for family in ["sort", "operation", "predicate", "axiom"] {
-            rows.extend(self.query_algebra(concept, family)?);
-        }
-        for property in &properties {
-            rows.extend(self.query_worlds(&self.perspective, concept, &property.feature)?);
-        }
-        rows.extend(properties);
+        self.visit_specification(concept, |row| {
+            rows.push(row);
+            Ok(VisitControl::Continue)
+        })?;
         Ok(rows)
+    }
+
+    pub fn visit_specification(
+        &self,
+        concept: &str,
+        mut visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+    ) -> io::Result<VisitControl> {
+        for family in ["sort", "operation", "predicate", "axiom"] {
+            if self.visit_algebra(concept, family, &mut visitor)? == VisitControl::Stop {
+                return Ok(VisitControl::Stop);
+            }
+        }
+
+        let mut stopped = false;
+        self.visit_properties(&self.perspective, concept, |property| {
+            if self.visit_worlds(&self.perspective, concept, &property.feature, &mut visitor)?
+                == VisitControl::Stop
+            {
+                stopped = true;
+                Ok(VisitControl::Stop)
+            } else {
+                Ok(VisitControl::Continue)
+            }
+        })?;
+        if stopped {
+            return Ok(VisitControl::Stop);
+        }
+        self.visit_properties(&self.perspective, concept, visitor)
     }
 }
 

@@ -1,5 +1,6 @@
 use perspective_pathmap_prototype::{
-    BuildStats, CONTRACT_VERSION, INDEX_FORMAT_VERSION, ImmutableShardStore, Index, stable_id,
+    BuildStats, CONTRACT_VERSION, INDEX_FORMAT_VERSION, ImmutableShardStore, Index, VisitControl,
+    stable_id,
 };
 use std::fs;
 use std::fs::OpenOptions;
@@ -142,6 +143,19 @@ fn canonical_contract_builds_saves_loads_and_answers_specification_queries() {
             .unwrap(),
         functional.query_worlds("functional_use", "computer", "process_information")
     );
+    let mut visited = 0;
+    assert_eq!(
+        mapped_functional
+            .lock()
+            .unwrap()
+            .visit_specification("computer", |_| {
+                visited += 1;
+                Ok(VisitControl::Stop)
+            })
+            .unwrap(),
+        VisitControl::Stop
+    );
+    assert_eq!(visited, 1);
     assert!(std::sync::Arc::ptr_eq(
         &mapped_functional,
         &store.load("functional_use").unwrap()
