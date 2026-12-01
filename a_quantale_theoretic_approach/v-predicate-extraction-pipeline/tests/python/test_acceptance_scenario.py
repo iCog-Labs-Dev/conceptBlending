@@ -49,16 +49,20 @@ class TestAcceptanceScenario(unittest.TestCase):
             self.assertEqual(summary.total_casl_facts, 74)
             self.assertEqual(summary.total_property_world_facts, 156)
 
-            casl_kb = out_dir / "AlgebraicSpecificationKB.metta"
-            pw_kb = out_dir / "PropertyWorldKB.metta"
-            manifest = out_dir / "run_manifest.json"
+            current_dir = out_dir / "current"
+            canonical_jsonl = current_dir / "canonical_records.jsonl"
+            casl_kb = current_dir / "AlgebraicSpecificationKB.metta"
+            pw_kb = current_dir / "PropertyWorldKB.metta"
+            manifest = current_dir / "run_manifest.json"
 
+            self.assertTrue(canonical_jsonl.exists() and canonical_jsonl.stat().st_size > 0)
             self.assertTrue(casl_kb.exists() and casl_kb.stat().st_size > 0)
             self.assertTrue(pw_kb.exists() and pw_kb.stat().st_size > 0)
             self.assertTrue(manifest.exists() and manifest.stat().st_size > 0)
 
-            # Atomic staging directory must not be present
+            # Atomic staging/work directory must not be present
             self.assertFalse((out_dir / ".staging").exists())
+            self.assertEqual(list(out_dir.glob(".work-*")), [])
 
     def test_metta_parenthetical_balance(self) -> None:
         """Verify parenthetical balance and syntax validity on all generated MeTTa knowledge bases."""
@@ -72,8 +76,8 @@ class TestAcceptanceScenario(unittest.TestCase):
             )
 
             for kb_file in [
-                out_dir / "AlgebraicSpecificationKB.metta",
-                out_dir / "PropertyWorldKB.metta",
+                out_dir / "current" / "AlgebraicSpecificationKB.metta",
+                out_dir / "current" / "PropertyWorldKB.metta",
             ]:
                 lines = kb_file.read_text(encoding="utf-8").splitlines()
                 self.assertGreater(len(lines), 0)
@@ -136,10 +140,12 @@ class TestAcceptanceScenario(unittest.TestCase):
                 output_dir=dir_b,
             )
 
-            casl_hash_a = _sha256(dir_a / "AlgebraicSpecificationKB.metta")
-            casl_hash_b = _sha256(dir_b / "AlgebraicSpecificationKB.metta")
-            pw_hash_a = _sha256(dir_a / "PropertyWorldKB.metta")
-            pw_hash_b = _sha256(dir_b / "PropertyWorldKB.metta")
+            casl_hash_a = _sha256(dir_a / "current" / "AlgebraicSpecificationKB.metta")
+            casl_hash_b = _sha256(dir_b / "current" / "AlgebraicSpecificationKB.metta")
+            pw_hash_a = _sha256(dir_a / "current" / "PropertyWorldKB.metta")
+            pw_hash_b = _sha256(dir_b / "current" / "PropertyWorldKB.metta")
+            jsonl_hash_a = _sha256(dir_a / "current" / "canonical_records.jsonl")
+            jsonl_hash_b = _sha256(dir_b / "current" / "canonical_records.jsonl")
 
             self.assertEqual(
                 casl_hash_a,
@@ -150,6 +156,11 @@ class TestAcceptanceScenario(unittest.TestCase):
                 pw_hash_a,
                 pw_hash_b,
                 "PropertyWorldKB.metta is not deterministic across runs!",
+            )
+            self.assertEqual(
+                jsonl_hash_a,
+                jsonl_hash_b,
+                "canonical_records.jsonl is not deterministic across runs!",
             )
 
     def test_manifest_schema_and_completeness(self) -> None:
@@ -163,13 +174,14 @@ class TestAcceptanceScenario(unittest.TestCase):
                 output_dir=out_dir,
             )
 
-            manifest_path = out_dir / "run_manifest.json"
+            manifest_path = out_dir / "current" / "run_manifest.json"
             self.assertTrue(manifest_path.exists())
 
             data = json.loads(manifest_path.read_text(encoding="utf-8"))
 
             self.assertEqual(data["contract_version"], CONTRACT_VERSION)
             self.assertEqual(data["pipeline_version"], "1.0.0")
+            self.assertTrue(data["generation"])
             self.assertEqual(data["validation"]["status"], "PASSED")
             self.assertEqual(data["validation"]["error_count"], 0)
 
@@ -178,6 +190,7 @@ class TestAcceptanceScenario(unittest.TestCase):
             self.assertEqual(summary["total_facts_emitted"], 230)
             self.assertEqual(summary["total_casl_facts"], 74)
             self.assertEqual(summary["total_property_world_facts"], 156)
+            self.assertEqual(summary["total_jsonl_facts"], 230)
             self.assertEqual(summary["sources_count"], 5)
 
             # Sources metadata
@@ -192,15 +205,21 @@ class TestAcceptanceScenario(unittest.TestCase):
 
             # Output files metadata
             out_files = data["output_files"]
-            self.assertEqual(len(out_files), 2)
             filenames = {f["filename"] for f in out_files}
-            self.assertEqual(
-                filenames,
-                {"AlgebraicSpecificationKB.metta", "PropertyWorldKB.metta"},
+            self.assertTrue(
+                {
+                    "canonical_records.jsonl",
+                    "canonical_facts.jsonl",
+                    "V_CASL_Facts.metta",
+                    "V_PropertyWorldKB.metta",
+                    "AlgebraicSpecificationKB.metta",
+                    "PropertyWorldKB.metta",
+                }.issubset(filenames)
             )
             for f_meta in out_files:
                 self.assertGreater(f_meta["size_bytes"], 0)
                 self.assertEqual(len(f_meta["sha256"]), 64)
+                self.assertIn(f"generations/{data['generation']}/", f_meta["path"])
 
 
 if __name__ == "__main__":

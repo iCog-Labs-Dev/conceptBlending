@@ -54,8 +54,8 @@ class TestPathMapStorageBoundary(unittest.TestCase):
             output_dir=self.kb_dir,
         )
 
-        self.pw_kb = self.kb_dir / "PropertyWorldKB.metta"
-        self.casl_kb = self.kb_dir / "AlgebraicSpecificationKB.metta"
+        self.pw_kb = self.kb_dir / "current" / "PropertyWorldKB.metta"
+        self.casl_kb = self.kb_dir / "current" / "AlgebraicSpecificationKB.metta"
 
     def tearDown(self) -> None:
         self.tmp_dir.cleanup()
