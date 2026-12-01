@@ -59,6 +59,20 @@ fn canonical_contract_builds_saves_loads_and_answers_specification_queries() {
     assert!(root.join("symbols.dict-data").is_file());
     assert!(root.join("payloads.dict-index").is_file());
     assert!(root.join("payloads.dict-data").is_file());
+    assert_eq!(
+        metadata["symbol_dictionary"]["entry_count"],
+        fs::read_to_string(root.join("symbols.tsv"))
+            .unwrap()
+            .lines()
+            .count()
+    );
+    assert_eq!(
+        metadata["payload_dictionary"]["entry_count"],
+        fs::read_to_string(root.join("payloads.tsv"))
+            .unwrap()
+            .lines()
+            .count()
+    );
 
     let functional = Index::load_shard(&root, "functional_use").unwrap();
     let operation = functional.query_algebra("functional_use", "computer", "operation");

@@ -144,6 +144,10 @@ impl MappedDictionary {
         self.entry_count == 0
     }
 
+    pub fn mapped_bytes(&self) -> usize {
+        self.index.len() + self.data.as_ref().map_or(0, |data| data.len())
+    }
+
     pub fn get(&self, id: u64) -> Option<&str> {
         let mut low = 0usize;
         let mut high = self.entry_count;
@@ -186,6 +190,8 @@ fn invalid(message: impl Into<String>) -> io::Error {
 mod tests {
     use super::*;
     use std::fs;
+    use std::fs::OpenOptions;
+    use std::io::{Seek, SeekFrom};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temporary_directory() -> std::path::PathBuf {
@@ -222,6 +228,61 @@ mod tests {
         let mapped = MappedDictionary::open(&root, &metadata).unwrap();
         assert!(mapped.is_empty());
         assert_eq!(mapped.get(1), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_structurally_invalid_index_with_valid_checksum() {
+        let root = temporary_directory();
+        fs::create_dir_all(&root).unwrap();
+        let values = HashMap::from([(1, "one".to_owned()), (2, "two".to_owned())]);
+        let mut metadata = write_dictionary(&root, "symbols", &values).unwrap();
+        let path = root.join(&metadata.index.file);
+        let mut file = OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(HEADER_SIZE as u64 + 8)).unwrap();
+        file.write_all(&1u64.to_le_bytes()).unwrap();
+        file.flush().unwrap();
+        metadata.index = file_metadata(&root, &metadata.index.file).unwrap();
+        let error = MappedDictionary::open(&root, &metadata)
+            .err()
+            .expect("invalid offsets must be rejected");
+        assert!(error.to_string().contains("string range"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_utf8_with_valid_checksum() {
+        let root = temporary_directory();
+        fs::create_dir_all(&root).unwrap();
+        let values = HashMap::from([(1, "one".to_owned())]);
+        let mut metadata = write_dictionary(&root, "payloads", &values).unwrap();
+        fs::write(root.join(&metadata.data.file), [0xff, 0xff, 0xff]).unwrap();
+        metadata.data = file_metadata(&root, &metadata.data.file).unwrap();
+        let error = MappedDictionary::open(&root, &metadata)
+            .err()
+            .expect("invalid UTF-8 must be rejected");
+        assert!(error.to_string().contains("not UTF-8"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn large_dictionary_keeps_values_in_mapped_files() {
+        let root = temporary_directory();
+        fs::create_dir_all(&root).unwrap();
+        let values: HashMap<_, _> = (0..100_000u64)
+            .map(|id| (id * 2 + 1, format!("symbol_{id:06}_with_payload_text")))
+            .collect();
+        let metadata = write_dictionary(&root, "symbols", &values).unwrap();
+        let expected_bytes = usize::try_from(metadata.index.bytes + metadata.data.bytes).unwrap();
+        drop(values);
+
+        let mapped = MappedDictionary::open(&root, &metadata).unwrap();
+        assert_eq!(mapped.len(), 100_000);
+        assert_eq!(mapped.mapped_bytes(), expected_bytes);
+        assert_eq!(mapped.get(1), Some("symbol_000000_with_payload_text"));
+        assert_eq!(mapped.get(199_999), Some("symbol_099999_with_payload_text"));
+        assert_eq!(mapped.get(2), None);
+        assert!(std::mem::size_of_val(&mapped) < 128);
         fs::remove_dir_all(root).unwrap();
     }
 }

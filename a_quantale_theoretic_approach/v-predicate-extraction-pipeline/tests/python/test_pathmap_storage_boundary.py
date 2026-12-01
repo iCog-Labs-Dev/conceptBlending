@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -90,6 +91,16 @@ class TestPathMapStorageBoundary(unittest.TestCase):
         self.assertTrue((self.index_dir / "manifest.tsv").exists())
         self.assertTrue((self.index_dir / "payloads.tsv").exists())
         self.assertTrue((self.index_dir / "symbols.tsv").exists())
+        self.assertTrue((self.index_dir / "symbols.dict-index").exists())
+        self.assertTrue((self.index_dir / "symbols.dict-data").exists())
+        self.assertTrue((self.index_dir / "payloads.dict-index").exists())
+        self.assertTrue((self.index_dir / "payloads.dict-data").exists())
+        metadata = json.loads((self.index_dir / "index-metadata.json").read_text())
+        self.assertEqual(metadata["format_version"], "pathmap-kb/4")
+        self.assertEqual(
+            metadata["symbol_dictionary"]["entry_count"],
+            len((self.index_dir / "symbols.tsv").read_text().splitlines()),
+        )
         self.assertTrue((self.index_dir / "shards").is_dir())
 
     def test_representative_casl_algebra_queries(self) -> None:

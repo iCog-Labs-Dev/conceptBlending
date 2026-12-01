@@ -1,4 +1,4 @@
-use perspective_pathmap_prototype::{BuildStats, Index, ResultRow, stable_id};
+use perspective_pathmap_prototype::{BuildStats, ImmutableShardStore, Index, ResultRow, stable_id};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -140,9 +140,6 @@ fn main() -> io::Result<()> {
 
     let root = PathBuf::from(required(&args, "--index"));
     let perspective = required(&args, "--perspective");
-    let load_start = Instant::now();
-    let mut index = Index::load_shard(&root, &perspective)?;
-    let load_time = load_start.elapsed();
     if command == "benchmark" {
         let concept = required(&args, "--concept");
         let iterations = option(&args, "--iterations")
@@ -154,6 +151,48 @@ fn main() -> io::Result<()> {
         if iterations == 0 {
             usage();
         }
+        if extensions == 0 {
+            let load_start = Instant::now();
+            let store = ImmutableShardStore::open(&root)?;
+            let shard = store.load(&perspective)?;
+            let index = shard
+                .lock()
+                .map_err(|_| io::Error::other("mapped shard lock is poisoned"))?;
+            let load_time = load_start.elapsed();
+            let warm_rows = index.build_specification(&concept)?;
+            let row_count = warm_rows.len();
+            let query_start = Instant::now();
+            let mut checksum = 0u64;
+            for _ in 0..iterations {
+                let rows = index.build_specification(&concept)?;
+                assert_eq!(rows.len(), row_count, "unstable specification result count");
+                for row in rows {
+                    checksum = checksum.wrapping_add(
+                        stable_id(&row.feature).rotate_left((row.family.len() % 64) as u32),
+                    );
+                    if let Some(world) = row.world {
+                        checksum = checksum.wrapping_add(stable_id(&world));
+                    }
+                }
+            }
+            let query_time = query_start.elapsed();
+            println!(
+                "backend=pathmap-mmap load_ms={:.3} rows={} iterations={} query_total_ms={:.3} query_mean_us={:.3} checksum={} extension_count=0 extension_ms=0.000 extension_query_us=0.000 peak_rss_kib={}",
+                load_time.as_secs_f64() * 1000.0,
+                row_count,
+                iterations,
+                query_time.as_secs_f64() * 1000.0,
+                query_time.as_secs_f64() * 1_000_000.0 / iterations as f64,
+                checksum,
+                peak_rss_kib().unwrap_or(0),
+            );
+            return Ok(());
+        }
+
+        // The extension benchmark intentionally uses the mutable in-memory reference index.
+        let load_start = Instant::now();
+        let mut index = Index::load_shard(&root, &perspective)?;
+        let load_time = load_start.elapsed();
         let warm_rows = index.build_specification(&perspective, &concept);
         let row_count = warm_rows.len();
         let query_start = Instant::now();
@@ -195,22 +234,25 @@ fn main() -> io::Result<()> {
         );
         return Ok(());
     }
-    let index = index;
+
+    let store = ImmutableShardStore::open(&root)?;
+    let shard = store.load(&perspective)?;
+    let index = shard
+        .lock()
+        .map_err(|_| io::Error::other("mapped shard lock is poisoned"))?;
     let rows = match command {
-        "properties" => index.query_properties(&perspective, &required(&args, "--concept")),
+        "properties" => index.query_properties(&perspective, &required(&args, "--concept"))?,
         "worlds" => index.query_worlds(
             &perspective,
             &required(&args, "--concept"),
             &required(&args, "--property"),
-        ),
-        "property-name" => index.query_property_name(&perspective, &required(&args, "--property")),
-        "algebra" => index.query_algebra(
-            &perspective,
-            &required(&args, "--concept"),
-            &required(&args, "--family"),
-        ),
+        )?,
+        "property-name" => index.query_property_name(&required(&args, "--property"))?,
+        "algebra" => {
+            index.query_algebra(&required(&args, "--concept"), &required(&args, "--family"))?
+        }
         "perspective-relations" => {
-            index.query_perspective_relations(&perspective, &required(&args, "--family"))
+            index.query_perspective_relations(&required(&args, "--family"))?
         }
         _ => usage(),
     };
