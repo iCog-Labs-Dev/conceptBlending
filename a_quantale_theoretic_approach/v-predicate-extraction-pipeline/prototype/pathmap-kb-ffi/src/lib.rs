@@ -749,6 +749,20 @@ mod tests {
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    fn streamed_rows(command: &str, input: &str, limit: u64) -> Vec<ResultRow> {
+        let mut rows = Vec::new();
+        visit_query_rows(command, input, |row| {
+            rows.push(row);
+            Ok(if limit != 0 && rows.len() as u64 >= limit {
+                VisitControl::Stop
+            } else {
+                VisitControl::Continue
+            })
+        })
+        .unwrap();
+        rows
+    }
+
     #[test]
     fn unsafe_atoms_are_quoted() {
         assert_eq!(safe_atom("plain_atom"), "plain_atom");
@@ -851,11 +865,15 @@ mod tests {
             query_rows("query-algebra", &format!("{handle}\tp1\tc1\tsort")).unwrap(),
             expected
         );
+        assert_eq!(
+            streamed_rows("query-algebra", &format!("{handle}\tp1\tc1\tsort"), 0),
+            expected
+        );
         query_rows("query-algebra", &format!("{handle}\tp2\tc2\tsort")).unwrap();
         query_rows("query-algebra", &format!("{handle}\tp3\tc3\tsort")).unwrap();
         assert_eq!(
             execute("cache-stats", &handle).unwrap(),
-            "(cache-stats 0 3 1 2 2)"
+            "(cache-stats 1 3 1 2 2)"
         );
         execute("close", &handle).unwrap();
         fs::remove_dir_all(root).unwrap();
@@ -923,6 +941,13 @@ mod tests {
         .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].evidence, "corrected_ev");
+        let rows = streamed_rows(
+            "query-algebra",
+            &format!("{handle}\ttaxonomic_kind\tcomputer\tsort"),
+            0,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].evidence, "corrected_ev");
 
         let retract = OverlayAction::Retract {
             key,
@@ -941,9 +966,69 @@ mod tests {
             .unwrap()
             .is_empty()
         );
+        assert!(
+            streamed_rows(
+                "query-algebra",
+                &format!("{handle}\ttaxonomic_kind\tcomputer\tsort"),
+                0,
+            )
+            .is_empty()
+        );
         execute("close", &handle).unwrap();
         fs::remove_dir_all(root).unwrap();
         fs::remove_file(overlay_path).unwrap();
+    }
+
+    #[test]
+    fn bounded_stream_stops_at_limit_without_changing_unbounded_results() {
+        let mut index = Index::default();
+        let mut stats = BuildStats::default();
+        for number in 0..100 {
+            index
+                .ingest_algebra_line(
+                    &format!(
+                        "(: ev_{number} (≞ (has_sort ev_{number} computer taxonomic_kind sort_{number}) (stv 1.000 0.900)))"
+                    ),
+                    &mut stats,
+                )
+                .unwrap();
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("pathmap-ffi-stream-{nonce}"));
+        index.save(&root, stats).unwrap();
+        let handle = format!("stream_{nonce}");
+        execute("open", &format!("{handle}\t{}", root.display())).unwrap();
+        let input = format!("{handle}\ttaxonomic_kind\tcomputer\tsort");
+
+        let unbounded = streamed_rows("query-algebra", &input, 0);
+        let bounded = streamed_rows("query-algebra", &input, 7);
+        assert_eq!(unbounded.len(), 100);
+        assert_eq!(bounded.len(), 7);
+        assert_eq!(bounded, unbounded[..7]);
+
+        unsafe extern "C" fn count_row(context: *mut c_void, _: *const RowView) -> i32 {
+            let count = unsafe { &mut *(context as *mut usize) };
+            *count += 1;
+            1
+        }
+        let command = CString::new("query-algebra").unwrap();
+        let input = CString::new(input).unwrap();
+        let mut count = 0usize;
+        let error = rust_pathmap_kb_visit_limited(
+            command.as_ptr(),
+            input.as_ptr(),
+            7,
+            Some(count_row),
+            (&mut count as *mut usize).cast(),
+        );
+        assert!(error.is_null());
+        assert_eq!(count, 7);
+
+        execute("close", &handle).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

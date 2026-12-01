@@ -85,7 +85,7 @@ values stay file-backed while queries traverse the selected perspective.
 Compilation is order-independent without loading the entire input into memory: the compiler makes
 bounded-memory passes for provenance, declarations, and dependent records. Worlds and signatures
 therefore may appear before the records they reference. Indexes record both `v-predicate/1` and
-`pathmap-kb/2`; older prototype indexes must be rebuilt.
+`pathmap-kb/4`; older prototype indexes must be rebuilt.
 
 ## Canonical JSONL input
 

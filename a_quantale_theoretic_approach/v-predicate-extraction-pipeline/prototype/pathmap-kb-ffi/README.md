@@ -107,5 +107,7 @@ shard load, and the first occurrence of each structured payload pays its parse c
 With the 1.4 GB full index, a five-perspective, 12-query workload dropped from about 42 seconds and
 9.7 GiB peak memory to about 12 seconds and 3.1 GiB after sharing dictionaries per handle.
 
-The index root must contain `manifest.tsv`, `symbols.tsv`, `payloads.tsv`, and the serialized
-perspective shards produced by `perspective-pathmap-prototype build`.
+The index root must contain the `pathmap-kb/4` metadata, mapped symbol and payload dictionary
+pairs, manifest, and serialized perspective shards produced by
+`perspective-pathmap-prototype build`. The TSV dictionaries remain compatibility artifacts rather
+than the typed query path's runtime representation.
