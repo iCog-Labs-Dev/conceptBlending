@@ -68,6 +68,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Force re-download of knowledge sources even if valid cache exists.",
     )
     parser.add_argument(
+        "--format",
+        type=str,
+        choices=["all", "metta", "jsonl"],
+        default="all",
+        help="Output format for knowledge bases ('all', 'metta', 'jsonl'). Default: all",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run streaming and validation without publishing to target directory.",
+    )
+    parser.add_argument(
+        "--generation",
+        type=str,
+        default=None,
+        help="Optional explicit immutable generation identifier (default: auto-generated timestamped ID).",
+    )
+    parser.add_argument(
         "--limit",
         type=int,
         default=None,
@@ -99,6 +117,8 @@ def main(args: Optional[List[str]] = None) -> int:
         print("=== Starting Multi-Source Ingestion ===")
         print(f"Sources: {src_names}")
         print(f"Output Directory: {output_dir}")
+        print(f"Output Format: {parsed_args.format}")
+        print(f"Dry Run: {parsed_args.dry_run}")
         print(f"Download Live Data: {parsed_args.download}")
         print(f"Record Limit Per Source: {parsed_args.limit}")
 
@@ -110,13 +130,23 @@ def main(args: Optional[List[str]] = None) -> int:
         output_dir=output_dir,
         verbose=parsed_args.verbose,
         force_refresh=parsed_args.force_refresh,
+        output_format=parsed_args.format,
+        dry_run=parsed_args.dry_run,
+        generation=parsed_args.generation,
     )
 
     print("\n=== Ingestion Complete ===")
+    if parsed_args.dry_run:
+        print("[Dry Run] Streaming validation completed successfully; publication to target directory skipped.")
     print(f"Total Raw Records Extracted: {summary.total_raw_records}")
     print(f"Total Normalized Records:    {summary.total_normalized_records}")
     print(f"Total CASL Facts Written:    {summary.total_casl_facts}")
     print(f"Total Property-World Facts:  {summary.total_property_world_facts}")
+    print(f"Total JSONL Facts Written:   {summary.total_jsonl_facts}")
+    if summary.generation:
+        print(f"Generation:                  {summary.generation}")
+    if summary.current_dir:
+        print(f"Current Pointer:             {summary.current_dir}")
     if summary.manifest_path:
         print(f"Execution Manifest:          {summary.manifest_path}")
     if summary.source_summaries:
@@ -126,9 +156,10 @@ def main(args: Optional[List[str]] = None) -> int:
             prov_type = art.get("provenance_type", "unknown").upper() if art else "N/A"
             sha = art.get("sha256_checksum", "")[:12] if art else "N/A"
             print(f"  - {src}: [{prov_type}] version={info.get('version')} (sha256={sha}...)")
-    print("Generated Files:")
-    for out_file in summary.output_files:
-        print(f"  - {out_file} ({out_file.stat().st_size if out_file.exists() else 0} bytes)")
+    if summary.output_files:
+        print("Generated Files:")
+        for out_file in summary.output_files:
+            print(f"  - {out_file} ({out_file.stat().st_size if out_file.exists() else 0} bytes)")
 
     return 0
 
