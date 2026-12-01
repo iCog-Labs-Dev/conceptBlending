@@ -73,6 +73,10 @@ and axioms live once in `payloads.tsv`.
 Canonical `evidence_provenance` payloads and `asserted`, `inferred`, or `generated` origins are
 stored with their facts. Declaration signatures retain their own truth values, evidence,
 provenance, and origin alongside the declaration.
+Shared symbol and payload dictionaries are emitted as sorted fixed-width ID/offset tables plus
+compact UTF-8 blobs. The production loader memory-maps these files and resolves only strings used
+by returned rows; the TSV dictionaries remain as human-readable compatibility artifacts.
+
 Each immutable map is written in two forms. `.paths` plus fixed-width `.values` retain the portable
 PathMap serialization used by the compatibility loader. `.act` plus `.act-values` are the compact
 arena trie and adjacent fixed-width values used by the production mmap loader. The ACT trie and

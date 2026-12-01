@@ -5,7 +5,7 @@ pub mod shard_format;
 pub mod snapshot;
 
 use canonical_jsonl::{CanonicalKind, visit_jsonl_file};
-use dictionary_format::write_dictionary as write_mapped_dictionary;
+use dictionary_format::{MappedDictionary, write_dictionary as write_mapped_dictionary};
 use memmap2::Mmap;
 use pathmap::PathMap;
 use pathmap::arena_compact::{ACTMmap, ArenaCompactTree};
@@ -154,8 +154,8 @@ pub struct MappedShardIndex {
     primary: MappedMap,
     property_name: MappedMap,
     perspectives: MappedMap,
-    symbols: Arc<HashMap<u64, String>>,
-    payloads: Arc<HashMap<u64, String>>,
+    symbols: Arc<MappedDictionary>,
+    payloads: Arc<MappedDictionary>,
 }
 
 /// Thread-safe ownership handle for one mapped shard. PathMap's mmap reader uses internal
@@ -167,8 +167,8 @@ pub struct ImmutableShardStore {
     root: PathBuf,
     metadata: IndexMetadata,
     by_perspective: HashMap<String, ShardDescriptor>,
-    symbols: Arc<HashMap<u64, String>>,
-    payloads: Arc<HashMap<u64, String>>,
+    symbols: Arc<MappedDictionary>,
+    payloads: Arc<MappedDictionary>,
     cache: Mutex<ShardCache>,
 }
 
@@ -242,8 +242,8 @@ impl ImmutableShardStore {
             }
         }
         Ok(Self {
-            symbols: Arc::new(read_dictionary(root.join("symbols.tsv"))?),
-            payloads: Arc::new(read_dictionary(root.join("payloads.tsv"))?),
+            symbols: Arc::new(MappedDictionary::open(&root, &metadata.symbol_dictionary)?),
+            payloads: Arc::new(MappedDictionary::open(&root, &metadata.payload_dictionary)?),
             root,
             metadata,
             by_perspective,
@@ -408,16 +408,16 @@ impl MappedShardIndex {
 
     fn symbol(&self, id: u64) -> String {
         self.symbols
-            .get(&id)
-            .cloned()
+            .get(id)
+            .map(str::to_owned)
             .unwrap_or_else(|| format!("#{id:016x}"))
     }
 
     fn payload(&self, id: u64) -> Option<String> {
         (id != 0).then(|| {
             self.payloads
-                .get(&id)
-                .cloned()
+                .get(id)
+                .map(str::to_owned)
                 .unwrap_or_else(|| format!("#{id:016x}"))
         })
     }
@@ -547,9 +547,9 @@ impl MappedShardIndex {
                 },
                 feature: self
                     .symbols
-                    .get(&feature_id)
-                    .cloned()
-                    .or_else(|| self.payloads.get(&feature_id).cloned())
+                    .get(feature_id)
+                    .or_else(|| self.payloads.get(feature_id))
+                    .map(str::to_owned)
                     .unwrap_or_else(|| format!("#{feature_id:016x}")),
                 world: None,
                 payload: self.payload(value.payload),

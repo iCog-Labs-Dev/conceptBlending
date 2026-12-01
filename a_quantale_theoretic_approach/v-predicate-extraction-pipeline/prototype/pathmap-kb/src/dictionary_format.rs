@@ -116,6 +116,12 @@ impl MappedDictionary {
             if offset != previous_end || end > data_len {
                 return Err(invalid("dictionary string range is invalid"));
             }
+            let bytes = match &data {
+                Some(data) => &data[offset..end],
+                None => &[],
+            };
+            std::str::from_utf8(bytes)
+                .map_err(|error| invalid(format!("dictionary string is not UTF-8: {error}")))?;
             previous_id = Some(id);
             previous_end = end;
         }
@@ -138,7 +144,7 @@ impl MappedDictionary {
         self.entry_count == 0
     }
 
-    pub fn get(&self, id: u64) -> io::Result<Option<&str>> {
+    pub fn get(&self, id: u64) -> Option<&str> {
         let mut low = 0usize;
         let mut high = self.entry_count;
         while low < high {
@@ -148,24 +154,18 @@ impl MappedDictionary {
                 std::cmp::Ordering::Less => low = middle + 1,
                 std::cmp::Ordering::Greater => high = middle,
                 std::cmp::Ordering::Equal => {
-                    let offset = usize::try_from(offset)
-                        .map_err(|_| invalid("dictionary data offset does not fit in usize"))?;
-                    let length = usize::try_from(length)
-                        .map_err(|_| invalid("dictionary string length does not fit in usize"))?;
+                    let offset = usize::try_from(offset).expect("validated dictionary offset");
+                    let length = usize::try_from(length).expect("validated dictionary length");
                     let bytes = match &self.data {
-                        Some(data) => data
-                            .get(offset..offset + length)
-                            .ok_or_else(|| invalid("dictionary string range is invalid"))?,
+                        Some(data) => &data[offset..offset + length],
                         None if length == 0 => &[],
-                        None => return Err(invalid("dictionary data is missing")),
+                        None => unreachable!("validated dictionary data"),
                     };
-                    return std::str::from_utf8(bytes).map(Some).map_err(|error| {
-                        invalid(format!("dictionary string is not UTF-8: {error}"))
-                    });
+                    return Some(std::str::from_utf8(bytes).expect("validated dictionary UTF-8"));
                 }
             }
         }
-        Ok(None)
+        None
     }
 }
 
@@ -208,9 +208,9 @@ mod tests {
         let metadata = write_dictionary(&root, "symbols", &values).unwrap();
         let mapped = MappedDictionary::open(&root, &metadata).unwrap();
         assert_eq!(mapped.len(), 3);
-        assert_eq!(mapped.get(1).unwrap(), Some("one"));
-        assert_eq!(mapped.get(5).unwrap(), Some("five λ"));
-        assert_eq!(mapped.get(7).unwrap(), None);
+        assert_eq!(mapped.get(1), Some("one"));
+        assert_eq!(mapped.get(5), Some("five λ"));
+        assert_eq!(mapped.get(7), None);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -221,7 +221,7 @@ mod tests {
         let metadata = write_dictionary(&root, "payloads", &HashMap::new()).unwrap();
         let mapped = MappedDictionary::open(&root, &metadata).unwrap();
         assert!(mapped.is_empty());
-        assert_eq!(mapped.get(1).unwrap(), None);
+        assert_eq!(mapped.get(1), None);
         fs::remove_dir_all(root).unwrap();
     }
 }
