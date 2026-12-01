@@ -19,6 +19,8 @@ pub struct IndexMetadata {
     pub shard_count: usize,
     pub symbols: FileMetadata,
     pub payloads: FileMetadata,
+    pub symbol_dictionary: DictionaryMetadata,
+    pub payload_dictionary: DictionaryMetadata,
     pub shards: Vec<ShardDescriptor>,
 }
 

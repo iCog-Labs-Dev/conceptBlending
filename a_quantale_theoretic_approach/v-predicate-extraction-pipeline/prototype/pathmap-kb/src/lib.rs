@@ -5,6 +5,7 @@ pub mod shard_format;
 pub mod snapshot;
 
 use canonical_jsonl::{CanonicalKind, visit_jsonl_file};
+use dictionary_format::write_dictionary as write_mapped_dictionary;
 use memmap2::Mmap;
 use pathmap::PathMap;
 use pathmap::arena_compact::{ACTMmap, ArenaCompactTree};
@@ -32,7 +33,7 @@ pub const PERSPECTIVE_DEFINITION: u8 = 0x60;
 pub const SUBPERSPECTIVE: u8 = 0x61;
 pub const PERSPECTIVE_MATCH: u8 = 0x62;
 pub const CONTRACT_VERSION: &str = "v-predicate/1";
-pub const INDEX_FORMAT_VERSION: &str = "pathmap-kb/3";
+pub const INDEX_FORMAT_VERSION: &str = "pathmap-kb/4";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RecordValue {
@@ -1607,6 +1608,8 @@ impl Index {
         )?;
         write_dictionary(root.join("symbols.tsv"), &self.symbols)?;
         write_dictionary(root.join("payloads.tsv"), &self.payloads)?;
+        let symbol_dictionary = write_mapped_dictionary(root, "symbols", &self.symbols)?;
+        let payload_dictionary = write_mapped_dictionary(root, "payloads", &self.payloads)?;
         let mut manifest = BufWriter::new(File::create(root.join("manifest.tsv"))?);
         writeln!(
             manifest,
@@ -1657,6 +1660,8 @@ impl Index {
                 shard_count: descriptors.len(),
                 symbols: file_metadata(root, "symbols.tsv")?,
                 payloads: file_metadata(root, "payloads.tsv")?,
+                symbol_dictionary,
+                payload_dictionary,
                 shards: descriptors,
             },
         )?;

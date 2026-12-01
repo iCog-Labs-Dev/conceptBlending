@@ -51,6 +51,14 @@ fn canonical_contract_builds_saves_loads_and_answers_specification_queries() {
     assert_eq!(metadata["contract_version"], CONTRACT_VERSION);
     assert_eq!(metadata["shard_count"], 3);
     assert_eq!(metadata["symbols"]["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(
+        metadata["symbol_dictionary"]["format_version"],
+        "pathmap-dictionary/1"
+    );
+    assert!(root.join("symbols.dict-index").is_file());
+    assert!(root.join("symbols.dict-data").is_file());
+    assert!(root.join("payloads.dict-index").is_file());
+    assert!(root.join("payloads.dict-data").is_file());
 
     let functional = Index::load_shard(&root, "functional_use").unwrap();
     let operation = functional.query_algebra("functional_use", "computer", "operation");
