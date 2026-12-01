@@ -1,4 +1,5 @@
 pub mod canonical_jsonl;
+pub mod dictionary_format;
 pub mod overlay;
 pub mod shard_format;
 pub mod snapshot;

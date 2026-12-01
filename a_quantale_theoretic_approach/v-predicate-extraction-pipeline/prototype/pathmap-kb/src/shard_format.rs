@@ -30,6 +30,14 @@ pub struct FileMetadata {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DictionaryMetadata {
+    pub format_version: String,
+    pub entry_count: usize,
+    pub index: FileMetadata,
+    pub data: FileMetadata,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ShardDescriptor {
     pub perspective_id: String,
     pub perspective: String,
