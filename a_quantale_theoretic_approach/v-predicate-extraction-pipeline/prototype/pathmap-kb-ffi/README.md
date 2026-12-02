@@ -53,8 +53,8 @@ construct the complete result in Rust. This is useful for exploratory or potenti
 queries. The original functions remain unbounded and API-compatible.
 
 Property-name queries use the reverse property index and return the concept, property, world, and
-evaluation perspective. Perspective-relation queries accept `perspective-definition`,
-`subperspective`, or `perspective-match` as their family. They make the hierarchy needed by
+evaluation perspective. Perspective-relation queries accept `definition`, `subperspective`, or
+`match` as their family. They make the hierarchy needed by
 perspective-aware algorithms available through the same streaming ABI.
 
 Every query also has a `-filtered` form with three final selector arguments: provenance source,

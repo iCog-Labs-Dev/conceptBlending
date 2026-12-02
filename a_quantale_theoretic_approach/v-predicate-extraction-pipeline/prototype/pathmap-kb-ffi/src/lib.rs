@@ -1136,6 +1136,142 @@ mod tests {
     }
 
     #[test]
+    fn typed_property_name_and_perspective_queries_match_reference_index() {
+        let contents = [
+            "(: property_ev_provenance (≞ (evidence_provenance property_ev wordnet \"computer.v.01\" \"nltk://wordnet\" \"3.1\" \"WordNet-3.0\" adapter asserted) (stv 1.000 1.000)))",
+            "(: world_ev_provenance (≞ (evidence_provenance world_ev wordnet \"generated-world\" \"nltk://wordnet\" \"3.1\" \"WordNet-3.0\" heuristic generated) (stv 1.000 1.000)))",
+            "(: definition_ev_provenance (≞ (evidence_provenance definition_ev framework \"registry\" \"repository://contract\" \"1\" \"internal\" registry asserted) (stv 1.000 1.000)))",
+            "(: sub_ev_provenance (≞ (evidence_provenance sub_ev framework \"hierarchy\" \"repository://contract\" \"1\" \"internal\" registry asserted) (stv 1.000 1.000)))",
+            "(: match_ev_provenance (≞ (evidence_provenance match_ev framework \"mapping\" \"repository://contract\" \"1\" \"internal\" registry generated) (stv 1.000 1.000)))",
+            "(: property_ev (≞ (has_scoped_property property_ev computer functional_use process_property process_information) (stv 0.900 0.800)))",
+            "(: world_ev (≞ (scoped_property_holds_in world_ev process_property spatial_context workstation) (stv 0.850 0.900)))",
+            "(: definition_ev (≞ (classified_perspective functional_use function_role) (stv 1.000 1.000)))",
+            "(: sub_ev (≞ (subperspective functional_use behavioral_process) (stv 1.000 0.950)))",
+            "(: match_ev (≞ (perspective_match functional_use spatial_context spatial_role) (stv 0.900 0.850)))",
+        ]
+        .join("\n");
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let source = std::env::temp_dir().join(format!("pathmap-ffi-surface-{nonce}.metta"));
+        let root = std::env::temp_dir().join(format!("pathmap-ffi-surface-{nonce}"));
+        fs::write(&source, contents).unwrap();
+
+        let mut index = Index::default();
+        let mut stats = BuildStats::default();
+        index.ingest_file(&source, true, None, &mut stats).unwrap();
+        let expected_property = index.query_property_name("spatial_context", "process_information");
+        let expected_relations: Vec<_> = ["definition", "subperspective", "match"]
+            .into_iter()
+            .flat_map(|family| index.query_perspective_relations("functional_use", family))
+            .collect();
+        index.save(&root, stats).unwrap();
+
+        let handle = format!("surface_{nonce}");
+        execute("open", &format!("{handle}\t{}", root.display())).unwrap();
+        assert_eq!(
+            streamed_rows(
+                "query-property-name",
+                &format!("{handle}\tspatial_context\tprocess_information"),
+                0,
+            ),
+            expected_property
+        );
+        let actual_relations: Vec<_> = ["definition", "subperspective", "match"]
+            .into_iter()
+            .flat_map(|family| {
+                streamed_rows(
+                    "query-perspective-relations",
+                    &format!("{handle}\tfunctional_use\t{family}"),
+                    0,
+                )
+            })
+            .collect();
+        assert_eq!(actual_relations, expected_relations);
+        assert_eq!(
+            streamed_rows(
+                "query-perspective-relations",
+                &format!("{handle}\tfunctional_use\tmatch"),
+                1,
+            )
+            .len(),
+            1
+        );
+
+        execute("close", &handle).unwrap();
+        fs::remove_file(source).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn typed_filters_apply_before_rows_cross_the_ffi_boundary() {
+        let contents = [
+            "(: property_ev_provenance (≞ (evidence_provenance property_ev wordnet \"computer.v.01\" \"nltk://wordnet\" \"3.1\" \"WordNet-3.0\" adapter asserted) (stv 1.000 1.000)))",
+            "(: generated_ev_provenance (≞ (evidence_provenance generated_ev wordnet \"generated-world\" \"nltk://wordnet\" \"3.1\" \"WordNet-3.0\" heuristic generated) (stv 1.000 1.000)))",
+            "(: asserted_ev_provenance (≞ (evidence_provenance asserted_ev wikidata \"Q1\" \"https://wikidata.org/Q1\" \"2026\" \"CC0\" adapter asserted) (stv 1.000 1.000)))",
+            "(: property_ev (≞ (has_scoped_property property_ev computer functional_use process_property process_information) (stv 0.900 0.800)))",
+            "(: generated_ev (≞ (scoped_property_holds_in generated_ev process_property spatial_context workstation) (stv 0.850 0.900)))",
+            "(: asserted_ev (≞ (scoped_property_holds_in asserted_ev process_property temporal_context runtime) (stv 0.800 0.850)))",
+        ]
+        .join("\n");
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let source = std::env::temp_dir().join(format!("pathmap-ffi-filter-{nonce}.metta"));
+        let root = std::env::temp_dir().join(format!("pathmap-ffi-filter-{nonce}"));
+        fs::write(&source, contents).unwrap();
+        let mut index = Index::default();
+        let mut stats = BuildStats::default();
+        index.ingest_file(&source, true, None, &mut stats).unwrap();
+        index.save(&root, stats).unwrap();
+
+        let handle = format!("filter_{nonce}");
+        execute("open", &format!("{handle}\t{}", root.display())).unwrap();
+        let base = format!("{handle}\tfunctional_use\tcomputer\tprocess_information");
+        let generated = streamed_rows(
+            "query-worlds-filtered",
+            &format!("{base}\twordnet\tgenerated\tspatial_context"),
+            0,
+        );
+        assert_eq!(generated.len(), 1);
+        assert_eq!(generated[0].world.as_deref(), Some("workstation"));
+        assert!(
+            streamed_rows(
+                "query-worlds-filtered",
+                &format!("{base}\twordnet\tasserted\tspatial_context"),
+                0,
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            streamed_rows(
+                "query-worlds-filtered-detailed",
+                &format!("{base}\tany\tany\tany"),
+                0,
+            )
+            .len(),
+            2
+        );
+        assert_eq!(
+            streamed_rows(
+                "query-property-name-filtered",
+                &format!(
+                    "{handle}\tspatial_context\tprocess_information\twordnet\tgenerated\tspatial_context"
+                ),
+                0,
+            )
+            .len(),
+            1
+        );
+
+        execute("close", &handle).unwrap();
+        fs::remove_file(source).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn ffi_snapshot_switch_invalidates_mapped_cache() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
