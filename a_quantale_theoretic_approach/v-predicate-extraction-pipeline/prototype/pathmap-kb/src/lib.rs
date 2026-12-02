@@ -140,19 +140,6 @@ impl MappedMap {
         Ok(RecordValue::from_bytes(bytes))
     }
 
-    fn rows_at(
-        &self,
-        prefix: &[u8],
-        mut decode: impl FnMut(&[u8], RecordValue) -> ResultRow,
-    ) -> io::Result<Vec<ResultRow>> {
-        let mut rows = Vec::new();
-        self.visit_at(prefix, &mut decode, |row| {
-            rows.push(row);
-            Ok(VisitControl::Continue)
-        })?;
-        Ok(rows)
-    }
-
     fn visit_at(
         &self,
         prefix: &[u8],
@@ -560,27 +547,44 @@ impl MappedShardIndex {
     }
 
     pub fn query_property_name(&self, property: &str) -> io::Result<Vec<ResultRow>> {
+        let mut rows = Vec::new();
+        self.visit_property_name(property, |row| {
+            rows.push(row);
+            Ok(VisitControl::Continue)
+        })?;
+        Ok(rows)
+    }
+
+    pub fn visit_property_name(
+        &self,
+        property: &str,
+        visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+    ) -> io::Result<VisitControl> {
         let mut prefix = Vec::with_capacity(8);
         push_id(&mut prefix, stable_id(property));
-        self.property_name.rows_at(&prefix, |key, value| ResultRow {
-            concept: self.symbol(id_at(key, 8)),
-            family: "property-name",
-            feature: property.to_owned(),
-            world: Some(self.symbol(id_at(key, 0))),
-            payload: None,
-            evidence: self.symbol(value.evidence),
-            strength: value.strength as f32 / 1000.0,
-            confidence: value.confidence as f32 / 1000.0,
-            payload_strength: None,
-            payload_confidence: None,
-            payload_evidence: None,
-            evaluation_perspective: (value.world_perspective != 0)
-                .then(|| self.symbol(value.world_perspective)),
-            provenance: self.payload(value.provenance),
-            origin: origin_name(value.origin),
-            payload_provenance: None,
-            payload_origin: None,
-        })
+        self.property_name.visit_at(
+            &prefix,
+            |key, value| ResultRow {
+                concept: self.symbol(id_at(key, 8)),
+                family: "property-name",
+                feature: property.to_owned(),
+                world: Some(self.symbol(id_at(key, 0))),
+                payload: None,
+                evidence: self.symbol(value.evidence),
+                strength: value.strength as f32 / 1000.0,
+                confidence: value.confidence as f32 / 1000.0,
+                payload_strength: None,
+                payload_confidence: None,
+                payload_evidence: None,
+                evaluation_perspective: (value.world_perspective != 0)
+                    .then(|| self.symbol(value.world_perspective)),
+                provenance: self.payload(value.provenance),
+                origin: origin_name(value.origin),
+                payload_provenance: None,
+                payload_origin: None,
+            },
+            visitor,
+        )
     }
 
     pub fn query_algebra(&self, concept: &str, family: &str) -> io::Result<Vec<ResultRow>> {
@@ -650,30 +654,47 @@ impl MappedShardIndex {
     }
 
     pub fn query_perspective_relations(&self, family: &str) -> io::Result<Vec<ResultRow>> {
+        let mut rows = Vec::new();
+        self.visit_perspective_relations(family, |row| {
+            rows.push(row);
+            Ok(VisitControl::Continue)
+        })?;
+        Ok(rows)
+    }
+
+    pub fn visit_perspective_relations(
+        &self,
+        family: &str,
+        visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+    ) -> io::Result<VisitControl> {
         let (tag, family) = match family {
             "definition" => (PERSPECTIVE_DEFINITION, "perspective-definition"),
             "subperspective" => (SUBPERSPECTIVE, "subperspective"),
             "match" => (PERSPECTIVE_MATCH, "perspective-match"),
-            _ => return Ok(vec![]),
+            _ => return Ok(VisitControl::Continue),
         };
-        self.perspectives.rows_at(&[tag], |key, value| ResultRow {
-            concept: self.perspective.clone(),
-            family,
-            feature: self.symbol(id_at(key, 0)),
-            world: None,
-            payload: (tag == PERSPECTIVE_MATCH).then(|| self.symbol(id_at(key, 8))),
-            evidence: self.symbol(value.evidence),
-            strength: value.strength as f32 / 1000.0,
-            confidence: value.confidence as f32 / 1000.0,
-            payload_strength: None,
-            payload_confidence: None,
-            payload_evidence: None,
-            evaluation_perspective: None,
-            provenance: self.payload(value.provenance),
-            origin: origin_name(value.origin),
-            payload_provenance: None,
-            payload_origin: None,
-        })
+        self.perspectives.visit_at(
+            &[tag],
+            |key, value| ResultRow {
+                concept: self.perspective.clone(),
+                family,
+                feature: self.symbol(id_at(key, 0)),
+                world: None,
+                payload: (tag == PERSPECTIVE_MATCH).then(|| self.symbol(id_at(key, 8))),
+                evidence: self.symbol(value.evidence),
+                strength: value.strength as f32 / 1000.0,
+                confidence: value.confidence as f32 / 1000.0,
+                payload_strength: None,
+                payload_confidence: None,
+                payload_evidence: None,
+                evaluation_perspective: None,
+                provenance: self.payload(value.provenance),
+                origin: origin_name(value.origin),
+                payload_provenance: None,
+                payload_origin: None,
+            },
+            visitor,
+        )
     }
 
     pub fn build_specification(&self, concept: &str) -> io::Result<Vec<ResultRow>> {
