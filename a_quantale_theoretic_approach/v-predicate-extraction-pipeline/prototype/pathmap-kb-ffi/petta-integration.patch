@@ -15,12 +15,21 @@ index 1578eb0..c573a5a 100644
 +               'pathmap-open-snapshot!', 'pathmap-open-snapshot-overlay!',
 +               'pathmap-switch-snapshot!',
 +               'pathmap-overlay-apply!', 'pathmap-overlay-clear!', 'pathmap-cache-stats',
-+               'pathmap-close!', 'pathmap-query-algebra',
-+               'pathmap-query-properties', 'pathmap-query-worlds',
-+               'pathmap-build-specification',
-+               'pathmap-query-algebra-detailed',
-+               'pathmap-query-properties-detailed',
-+               'pathmap-query-worlds-detailed',
-+               'pathmap-build-specification-detailed'])
++               'pathmap-close!',
++               'pathmap-query-algebra', 'pathmap-query-properties',
++               'pathmap-query-worlds', 'pathmap-query-property-name',
++               'pathmap-query-perspective-relations', 'pathmap-build-specification',
++               'pathmap-query-algebra-limited', 'pathmap-query-properties-limited',
++               'pathmap-query-worlds-limited', 'pathmap-query-property-name-limited',
++               'pathmap-query-perspective-relations-limited',
++               'pathmap-build-specification-limited',
++               'pathmap-query-algebra-detailed', 'pathmap-query-properties-detailed',
++               'pathmap-query-worlds-detailed', 'pathmap-query-property-name-detailed',
++               'pathmap-query-perspective-relations-detailed',
++               'pathmap-build-specification-detailed',
++               'pathmap-query-algebra-filtered', 'pathmap-query-properties-filtered',
++               'pathmap-query-worlds-filtered', 'pathmap-query-property-name-filtered',
++               'pathmap-query-perspective-relations-filtered',
++               'pathmap-build-specification-filtered'])
 +   ;  true
 +   ).

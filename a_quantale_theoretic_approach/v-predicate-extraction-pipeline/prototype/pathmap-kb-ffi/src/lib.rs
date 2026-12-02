@@ -24,6 +24,8 @@ enum QueryScope<'a> {
     Algebra { concept: &'a str, family: &'a str },
     Properties { concept: &'a str },
     Worlds { concept: &'a str, property: &'a str },
+    PropertyName { property: &'a str },
+    PerspectiveRelations,
     Specification { concept: &'a str },
 }
 
@@ -37,9 +39,72 @@ impl QueryScope<'_> {
                     && key.family == "property-world"
                     && key.feature == *property
             }
+            Self::PropertyName { property } => {
+                key.family == "property-world" && key.feature == *property
+            }
+            Self::PerspectiveRelations => false,
             Self::Specification { concept } => key.concept == *concept,
         }
     }
+
+    fn overlay_perspective_matches(&self, key: &FactKey, perspective: &str) -> bool {
+        match self {
+            Self::PropertyName { .. } => {
+                key.evaluation_perspective
+                    .as_deref()
+                    .unwrap_or(&key.perspective)
+                    == perspective
+            }
+            Self::PerspectiveRelations => false,
+            _ => key.perspective == perspective,
+        }
+    }
+
+    fn overlay_row(&self, fact: &perspective_pathmap_prototype::overlay::OverlayFact) -> ResultRow {
+        let mut row = fact.to_result_row();
+        if matches!(self, Self::PropertyName { .. }) {
+            row.family = "property-name";
+        }
+        row
+    }
+}
+
+#[derive(Default)]
+struct QueryFilter<'a> {
+    provenance_source: Option<&'a str>,
+    origin: Option<&'a str>,
+    evaluation_perspective: Option<&'a str>,
+}
+
+impl<'a> QueryFilter<'a> {
+    fn from_fields(fields: &[&'a str]) -> Self {
+        fn value(field: &str) -> Option<&str> {
+            (!matches!(field, "*" | "any" | "")).then_some(field)
+        }
+        Self {
+            provenance_source: value(fields[0]),
+            origin: value(fields[1]),
+            evaluation_perspective: value(fields[2]),
+        }
+    }
+
+    fn matches(&self, row: &ResultRow) -> bool {
+        self.origin
+            .is_none_or(|expected| row.origin == Some(expected))
+            && self
+                .evaluation_perspective
+                .is_none_or(|expected| row.evaluation_perspective.as_deref() == Some(expected))
+            && self.provenance_source.is_none_or(|expected| {
+                row.provenance.as_deref().and_then(provenance_source) == Some(expected)
+            })
+    }
+}
+
+fn provenance_source(provenance: &str) -> Option<&str> {
+    let body = provenance
+        .strip_prefix("(evidence_provenance ")?
+        .strip_suffix(')')?;
+    body.split_ascii_whitespace().nth(1)
 }
 
 #[derive(Default)]
@@ -135,10 +200,10 @@ fn with_index_visit(
     if let Some(overlay) = registered.overlay.as_ref() {
         for entry in overlay.overlay().entries() {
             let (key, row) = match &entry.action {
-                OverlayAction::Upsert { fact } => (&fact.key, Some(fact.to_result_row())),
+                OverlayAction::Upsert { fact } => (&fact.key, Some(scope.overlay_row(fact))),
                 OverlayAction::Retract { key, .. } => (key, None),
             };
-            if key.perspective == perspective && scope.matches(key) {
+            if scope.overlay_perspective_matches(key, perspective) && scope.matches(key) {
                 shadowed.insert(key.clone());
                 if let Some(row) = row {
                     overlay_rows.push((key.clone(), row));
@@ -520,53 +585,86 @@ fn visit_query_rows(
     visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
 ) -> Result<VisitControl, String> {
     let command = command.strip_suffix("-detailed").unwrap_or(command);
+    let (command, filtered) = command
+        .strip_suffix("-filtered")
+        .map_or((command, false), |command| (command, true));
+    let parts: Vec<_> = input.split('\t').collect();
+    let base_count = match command {
+        "query-algebra" => 4,
+        "query-properties"
+        | "query-property-name"
+        | "query-perspective-relations"
+        | "build-specification" => 3,
+        "query-worlds" => 4,
+        _ => return Err(format!("command does not return rows: {command}")),
+    };
+    let expected = base_count + if filtered { 3 } else { 0 };
+    if parts.len() != expected {
+        return Err(format!(
+            "expected {expected} tab-separated fields, received {}",
+            parts.len()
+        ));
+    }
+    let filter = filtered
+        .then(|| QueryFilter::from_fields(&parts[base_count..]))
+        .unwrap_or_default();
+    let mut visitor = visitor;
+    let mut filtered_visitor = |row| {
+        if filter.matches(&row) {
+            visitor(row)
+        } else {
+            Ok(VisitControl::Continue)
+        }
+    };
     match command {
-        "query-algebra" => {
-            let parts = fields(input, 4)?;
-            with_index_visit(
-                parts[0],
-                parts[1],
-                QueryScope::Algebra {
-                    concept: parts[2],
-                    family: parts[3],
-                },
-                |index, visitor| index.visit_algebra(parts[2], parts[3], visitor),
-                visitor,
-            )
-        }
-        "query-properties" => {
-            let parts = fields(input, 3)?;
-            with_index_visit(
-                parts[0],
-                parts[1],
-                QueryScope::Properties { concept: parts[2] },
-                |index, visitor| index.visit_properties(parts[1], parts[2], visitor),
-                visitor,
-            )
-        }
-        "query-worlds" => {
-            let parts = fields(input, 4)?;
-            with_index_visit(
-                parts[0],
-                parts[1],
-                QueryScope::Worlds {
-                    concept: parts[2],
-                    property: parts[3],
-                },
-                |index, visitor| index.visit_worlds(parts[1], parts[2], parts[3], visitor),
-                visitor,
-            )
-        }
-        "build-specification" => {
-            let parts = fields(input, 3)?;
-            with_index_visit(
-                parts[0],
-                parts[1],
-                QueryScope::Specification { concept: parts[2] },
-                |index, visitor| index.visit_specification(parts[2], visitor),
-                visitor,
-            )
-        }
+        "query-algebra" => with_index_visit(
+            parts[0],
+            parts[1],
+            QueryScope::Algebra {
+                concept: parts[2],
+                family: parts[3],
+            },
+            |index, visitor| index.visit_algebra(parts[2], parts[3], visitor),
+            &mut filtered_visitor,
+        ),
+        "query-properties" => with_index_visit(
+            parts[0],
+            parts[1],
+            QueryScope::Properties { concept: parts[2] },
+            |index, visitor| index.visit_properties(parts[1], parts[2], visitor),
+            &mut filtered_visitor,
+        ),
+        "query-worlds" => with_index_visit(
+            parts[0],
+            parts[1],
+            QueryScope::Worlds {
+                concept: parts[2],
+                property: parts[3],
+            },
+            |index, visitor| index.visit_worlds(parts[1], parts[2], parts[3], visitor),
+            &mut filtered_visitor,
+        ),
+        "query-property-name" => with_index_visit(
+            parts[0],
+            parts[1],
+            QueryScope::PropertyName { property: parts[2] },
+            |index, visitor| index.visit_property_name(parts[2], visitor),
+            &mut filtered_visitor,
+        ),
+        "query-perspective-relations" => with_index_visit(
+            parts[0],
+            parts[1],
+            QueryScope::PerspectiveRelations,
+            |index, visitor| index.visit_perspective_relations(parts[2], visitor),
+            &mut filtered_visitor,
+        ),
+        "build-specification" => with_index_visit(
+            parts[0],
+            parts[1],
+            QueryScope::Specification { concept: parts[2] },
+            |index, visitor| index.visit_specification(parts[2], visitor),
+            &mut filtered_visitor,
+        ),
         _ => Err(format!("command does not return rows: {command}")),
     }
 }
@@ -595,6 +693,7 @@ impl ByteSlice {
 #[repr(C)]
 pub struct RowView {
     family: u8,
+    concept: ByteSlice,
     feature: ByteSlice,
     world: ByteSlice,
     evaluation_perspective: ByteSlice,
@@ -625,6 +724,10 @@ impl RowView {
             "axiom" => 3,
             "property" => 4,
             "property-world" => 5,
+            "property-name" => 6,
+            "perspective-definition" => 7,
+            "subperspective" => 8,
+            "perspective-match" => 9,
             family => return Err(format!("unsupported result family: {family}")),
         };
         let mut flags = 0;
@@ -633,6 +736,7 @@ impl RowView {
         }
         Ok(Self {
             family,
+            concept: ByteSlice::new(Some(&row.concept)),
             feature: ByteSlice::new(Some(&row.feature)),
             world: ByteSlice::new(row.world.as_deref()),
             evaluation_perspective: ByteSlice::new(row.evaluation_perspective.as_deref()),

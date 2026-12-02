@@ -89,6 +89,12 @@ pathmap_typed_limited(Command, Fields, Limit, Result) :-
 'pathmap-query-worlds'(Handle, Perspective, Concept, Property, Result) :-
     pathmap_typed("query-worlds", [Handle, Perspective, Concept, Property], Result).
 
+'pathmap-query-property-name'(Handle, Perspective, Property, Result) :-
+    pathmap_typed("query-property-name", [Handle, Perspective, Property], Result).
+
+'pathmap-query-perspective-relations'(Handle, Perspective, Family, Result) :-
+    pathmap_typed("query-perspective-relations", [Handle, Perspective, Family], Result).
+
 'pathmap-build-specification'(Handle, Perspective, Concept, Result) :-
     pathmap_typed("build-specification", [Handle, Perspective, Concept], Result).
 
@@ -100,6 +106,12 @@ pathmap_typed_limited(Command, Fields, Limit, Result) :-
 
 'pathmap-query-worlds-limited'(Handle, Perspective, Concept, Property, Limit, Result) :-
     pathmap_typed_limited("query-worlds", [Handle, Perspective, Concept, Property], Limit, Result).
+
+'pathmap-query-property-name-limited'(Handle, Perspective, Property, Limit, Result) :-
+    pathmap_typed_limited("query-property-name", [Handle, Perspective, Property], Limit, Result).
+
+'pathmap-query-perspective-relations-limited'(Handle, Perspective, Family, Limit, Result) :-
+    pathmap_typed_limited("query-perspective-relations", [Handle, Perspective, Family], Limit, Result).
 
 'pathmap-build-specification-limited'(Handle, Perspective, Concept, Limit, Result) :-
     pathmap_typed_limited("build-specification", [Handle, Perspective, Concept], Limit, Result).
@@ -113,8 +125,34 @@ pathmap_typed_limited(Command, Fields, Limit, Result) :-
 'pathmap-query-worlds-detailed'(Handle, Perspective, Concept, Property, Result) :-
     pathmap_typed("query-worlds-detailed", [Handle, Perspective, Concept, Property], Result).
 
+'pathmap-query-property-name-detailed'(Handle, Perspective, Property, Result) :-
+    pathmap_typed("query-property-name-detailed", [Handle, Perspective, Property], Result).
+
+'pathmap-query-perspective-relations-detailed'(Handle, Perspective, Family, Result) :-
+    pathmap_typed("query-perspective-relations-detailed", [Handle, Perspective, Family], Result).
+
 'pathmap-build-specification-detailed'(Handle, Perspective, Concept, Result) :-
     pathmap_typed("build-specification-detailed", [Handle, Perspective, Concept], Result).
+
+% Filter fields use * (or any) as a wildcard. Source matches the canonical provenance source;
+% origin matches asserted/inferred/generated/session/corrected; evaluation applies to world rows.
+'pathmap-query-algebra-filtered'(Handle, Perspective, Concept, Family, Source, Origin, Evaluation, Result) :-
+    pathmap_typed("query-algebra-filtered", [Handle, Perspective, Concept, Family, Source, Origin, Evaluation], Result).
+
+'pathmap-query-properties-filtered'(Handle, Perspective, Concept, Source, Origin, Evaluation, Result) :-
+    pathmap_typed("query-properties-filtered", [Handle, Perspective, Concept, Source, Origin, Evaluation], Result).
+
+'pathmap-query-worlds-filtered'(Handle, Perspective, Concept, Property, Source, Origin, Evaluation, Result) :-
+    pathmap_typed("query-worlds-filtered", [Handle, Perspective, Concept, Property, Source, Origin, Evaluation], Result).
+
+'pathmap-query-property-name-filtered'(Handle, Perspective, Property, Source, Origin, Evaluation, Result) :-
+    pathmap_typed("query-property-name-filtered", [Handle, Perspective, Property, Source, Origin, Evaluation], Result).
+
+'pathmap-query-perspective-relations-filtered'(Handle, Perspective, Family, Source, Origin, Evaluation, Result) :-
+    pathmap_typed("query-perspective-relations-filtered", [Handle, Perspective, Family, Source, Origin, Evaluation], Result).
+
+'pathmap-build-specification-filtered'(Handle, Perspective, Concept, Source, Origin, Evaluation, Result) :-
+    pathmap_typed("build-specification-filtered", [Handle, Perspective, Concept, Source, Origin, Evaluation], Result).
 
 :- library('pathmap_kb_ffi', 'pathmaplib.so', Library),
    ( exists_file(Library)

@@ -14,6 +14,7 @@ typedef struct {
 
 typedef struct {
     uint8_t family;
+    byte_slice_t concept;
     byte_slice_t feature;
     byte_slice_t world;
     byte_slice_t evaluation_perspective;
@@ -40,13 +41,15 @@ extern char *rust_pathmap_kb_visit_limited(const char *command, const char *inpu
                                            row_visitor_t visitor, void *context);
 
 typedef struct {
-    term_t groups[6];
-    term_t tails[6];
+    term_t groups[10];
+    term_t tails[10];
     term_t flat;
     term_t flat_tail;
     predicate_t sread;
     int detailed;
 } row_context_t;
+
+#define ROW_FAMILY_COUNT 10
 
 #define PARSED_CACHE_BUCKETS 4096
 
@@ -193,9 +196,10 @@ static int put_row(row_context_t *context, term_t term,
 {
     static const char *tags[] = {
         "sort-row", "operation", "predicate", "axiom", "property",
-        "property-world"
+        "property-world", "property-name", "perspective-definition",
+        "subperspective", "perspective-match"
     };
-    if (row->family >= 6) {
+    if (row->family >= ROW_FAMILY_COUNT) {
         return FALSE;
     }
 
@@ -255,6 +259,53 @@ static int put_row(row_context_t *context, term_t term,
         }
         return put_list(term, (term_t[]){items, items + 1, items + 2, items + 3,
                                          items + 4, items + 5}, 6);
+    }
+
+
+    if (row->family == 6) {
+        if (!put_atom_slice(items + 1, row->concept) ||
+            !put_atom_slice(items + 2, row->feature) ||
+            !put_atom_slice(items + 3, row->world) ||
+            !put_atom_slice(items + 4, row->evaluation_perspective) ||
+            !put_tv(items + 5, row->strength, row->confidence) ||
+            !put_atom_slice(items + 6, row->evidence)) {
+            return FALSE;
+        }
+        if (context->detailed) {
+            if (!put_metadata(context, items + 7, row)) return FALSE;
+            return put_list(term,
+                            (term_t[]){items, items + 1, items + 2, items + 3,
+                                       items + 4, items + 5, items + 6, items + 7},
+                            8);
+        }
+        return put_list(term,
+                        (term_t[]){items, items + 1, items + 2, items + 3,
+                                   items + 4, items + 5, items + 6}, 7);
+    }
+
+    if (row->family >= 7) {
+        if (!put_atom_slice(items + 1, row->concept) ||
+            !put_atom_slice(items + 2, row->feature)) {
+            return FALSE;
+        }
+        size_t next = 3;
+        if (row->family == 9) {
+            if (!put_atom_slice(items + next, row->payload)) return FALSE;
+            ++next;
+        }
+        if (!put_tv(items + next, row->strength, row->confidence) ||
+            !put_atom_slice(items + next + 1, row->evidence)) {
+            return FALSE;
+        }
+        next += 2;
+        if (context->detailed) {
+            if (!put_metadata(context, items + next, row)) return FALSE;
+            ++next;
+        }
+        return put_list(term,
+                        (term_t[]){items, items + 1, items + 2, items + 3,
+                                   items + 4, items + 5, items + 6, items + 7},
+                        next);
     }
 
     if (!put_tv(items + 2, row->strength, row->confidence) ||
@@ -329,7 +380,7 @@ static foreign_t pathmap_kb_typed_impl(term_t command_term, term_t input_term,
         return FALSE;
     }
 
-    for (size_t family = 0; family < 6; ++family) {
+    for (size_t family = 0; family < ROW_FAMILY_COUNT; ++family) {
         context.groups[family] = PL_new_term_ref();
         context.tails[family] = PL_new_term_ref();
         if (!PL_put_variable(context.groups[family]) ||
@@ -354,7 +405,7 @@ static foreign_t pathmap_kb_typed_impl(term_t command_term, term_t input_term,
         return FALSE;
     }
 
-    for (size_t family = 0; family < 6; ++family) {
+    for (size_t family = 0; family < ROW_FAMILY_COUNT; ++family) {
         if (!PL_unify_nil(context.tails[family])) {
             return FALSE;
         }
@@ -363,8 +414,7 @@ static foreign_t pathmap_kb_typed_impl(term_t command_term, term_t input_term,
         return FALSE;
     }
 
-    if (strcmp(command, "build-specification") == 0 ||
-        strcmp(command, "build-specification-detailed") == 0) {
+    if (strncmp(command, "build-specification", strlen("build-specification")) == 0) {
         term_t tag = PL_new_term_ref();
         term_t result = PL_new_term_ref();
         if (!PL_put_atom_chars(tag, "specification") ||

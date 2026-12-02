@@ -22,7 +22,7 @@ ln -s /path/to/conceptBlending/a_quantale_theoretic_approach/v-predicate-extract
 git -C /path/to/PeTTa apply /path/to/conceptBlending/a_quantale_theoretic_approach/v-predicate-extraction-pipeline/prototype/pathmap-kb-ffi/petta-integration.patch
 ```
 
-The patch only makes the optional library discoverable and registers its six MeTTa functions; a
+The patch only makes the optional library discoverable and registers its MeTTa functions; a
 PeTTa checkout still works normally when the compiled library is absent.
 
 PeTTa functions:
@@ -39,8 +39,11 @@ PeTTa functions:
 !(pathmap-query-algebra spec-kb descriptive_property a2 sort)
 !(pathmap-query-properties spec-kb descriptive_property a2)
 !(pathmap-query-worlds spec-kb descriptive_property a2 cardiology)
+!(pathmap-query-property-name spec-kb descriptive_property cardiology)
+!(pathmap-query-perspective-relations spec-kb descriptive_property subperspective)
 !(pathmap-build-specification spec-kb descriptive_property a2)
 !(pathmap-build-specification-limited spec-kb descriptive_property a2 1000)
+!(pathmap-query-worlds-filtered spec-kb descriptive_property a2 cardiology wordnet asserted spatial_context)
 !(pathmap-close! spec-kb)
 ```
 
@@ -48,6 +51,15 @@ Every typed query also has a `-limited` form whose penultimate argument is the m
 rows to return. A limit stops mapped-trie traversal immediately after that row; it does not first
 construct the complete result in Rust. This is useful for exploratory or potentially broad
 queries. The original functions remain unbounded and API-compatible.
+
+Property-name queries use the reverse property index and return the concept, property, world, and
+evaluation perspective. Perspective-relation queries accept `perspective-definition`,
+`subperspective`, or `perspective-match` as their family. They make the hierarchy needed by
+perspective-aware algorithms available through the same streaming ABI.
+
+Every query also has a `-filtered` form with three final selector arguments: provenance source,
+origin, and evaluation perspective. Use `*` or `any` for an unconstrained selector. Filtering is
+performed while rows are streamed from the mapped trie, before they cross the FFI boundary.
 
 `pathmap-open-cached!` sets a per-handle shard limit. The stats tuple reports cache hits, loads,
 evictions, resident shards, and capacity, which makes memory-bound behavior directly testable.
