@@ -33,6 +33,7 @@ config/environment.example       runtime configuration template
 
 ## Documentation
 
+- [Canonical streaming publication & manifest specification](documents/CANONICAL_STREAMING_PUBLICATION.md)
 - [Algebraic-specification evaluation](documents/ALGEBRAIC_SPEC_EVALUATION.md)
 - [Algebraic-specification verification](documents/ALGEBRAIC_SPEC_VERIFICATION.md)
 - [Property and possible-world KB](documents/PROPERTY_WORLD_KB.md)
