@@ -23,6 +23,12 @@ from .models import (
     RawRecord,
 )
 from .orchestrator import IngestionSummary, MultiSourceOrchestrator
+from .quality import (
+    QUALITY_REPORT_VERSION,
+    StreamingQualityValidator,
+    audit_snapshot,
+    record_content_sha256,
+)
 from .sinks import BaseSink, InMemoryTestSink, MettaFileSink, PathMapSink
 from .wordnet_adapter import WordNetAdapter, safe_metta_symbol
 
@@ -45,10 +51,14 @@ __all__ = [
     "OpenMathAdapter",
     "PathMapSink",
     "ProvenanceType",
+    "QUALITY_REPORT_VERSION",
     "RawRecord",
     "SourceAcquisitionEngine",
     "SourceAcquisitionError",
     "SourceArtifact",
+    "StreamingQualityValidator",
     "WordNetAdapter",
+    "audit_snapshot",
+    "record_content_sha256",
     "safe_metta_symbol",
 ]
