@@ -62,6 +62,7 @@ class TestIngestionOrchestrator(unittest.TestCase):
             canonical_pw = current_dir / "V_PropertyWorldKB.metta"
             casl_kb = current_dir / "AlgebraicSpecificationKB.metta"
             pw_kb = current_dir / "PropertyWorldKB.metta"
+            quality_file = current_dir / "quality_report.json"
             manifest_file = current_dir / "run_manifest.json"
 
             self.assertTrue(canonical_records.exists())
@@ -70,6 +71,7 @@ class TestIngestionOrchestrator(unittest.TestCase):
             self.assertTrue(canonical_pw.exists())
             self.assertTrue(casl_kb.exists())
             self.assertTrue(pw_kb.exists())
+            self.assertTrue(quality_file.exists())
             self.assertTrue(manifest_file.exists())
             self.assertGreater(canonical_records.stat().st_size, 0)
             self.assertGreater(canonical_jsonl.stat().st_size, 0)
@@ -101,8 +103,10 @@ class TestIngestionOrchestrator(unittest.TestCase):
                     "V_PropertyWorldKB.metta",
                     "AlgebraicSpecificationKB.metta",
                     "PropertyWorldKB.metta",
+                    "quality_report.json",
                 }.issubset(manifest_filenames)
             )
+            self.assertIn("quality_summary", manifest)
 
     def test_in_memory_test_sink_and_alias(self) -> None:
         # Rule 9: PathMapSink is an alias of InMemoryTestSink
@@ -273,10 +277,12 @@ class TestIngestionOrchestrator(unittest.TestCase):
             self.assertTrue((current_dir / "canonical_records.jsonl").exists())
             self.assertTrue((current_dir / "AlgebraicSpecificationKB.metta").exists())
             self.assertTrue((current_dir / "PropertyWorldKB.metta").exists())
+            self.assertTrue((current_dir / "quality_report.json").exists())
             self.assertTrue((current_dir / "run_manifest.json").exists())
             self.assertIn("Ingestion Complete", result.stdout)
             self.assertIn("Generation:", result.stdout)
             self.assertIn("Current Pointer:", result.stdout)
+            self.assertIn("Quality Report:", result.stdout)
 
     def test_cli_invocation_conceptnet(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
