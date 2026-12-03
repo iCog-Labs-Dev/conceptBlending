@@ -129,6 +129,7 @@ jobs:
           a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_source_acquisition.py \
           a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_ingestion_orchestrator.py \
           a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_streaming_publication.py \
+          a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_quality_reporting.py \
           a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_acceptance_scenario.py \
           a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_pathmap_kb_integration.py \
           a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_pathmap_kb_evaluation.py \
@@ -154,8 +155,10 @@ jobs:
         test -s /tmp/ci_kb_output/current/V_PropertyWorldKB.metta
         test -s /tmp/ci_kb_output/current/AlgebraicSpecificationKB.metta
         test -s /tmp/ci_kb_output/current/PropertyWorldKB.metta
+        test -s /tmp/ci_kb_output/current/quality_report.json
         test -s /tmp/ci_kb_output/current/run_manifest.json
         
-        # Verify manifest status and generation
-        python3 -c "import json; m=json.load(open('/tmp/ci_kb_output/current/run_manifest.json')); assert m['validation']['status'] == 'PASSED', 'Manifest validation failed'; assert m['summary']['total_jsonl_facts'] > 0, 'Empty manifest count'; assert m.get('generation'), 'Missing generation id'"
+        # Verify manifest status, generation, and deterministic quality_report.json
+        python3 -c "import json; m=json.load(open('/tmp/ci_kb_output/current/run_manifest.json')); assert m['validation']['status'] == 'PASSED', 'Manifest validation failed'; assert m['summary']['total_jsonl_facts'] > 0, 'Empty manifest count'; assert m.get('generation'), 'Missing generation id'; q=json.load(open('/tmp/ci_kb_output/current/quality_report.json')); assert q['report_version'] == 'quality-report/1', 'Invalid quality report version'; assert q['validation']['status'] == 'PASSED', 'Quality report failed'; assert q['summary']['accepted_facts'] == m['summary']['total_jsonl_facts'], 'Quality count mismatch'"
+        python3 a_quantale_theoretic_approach/v-predicate-extraction-pipeline/python/ingestion/ingest_cli.py --audit-snapshot /tmp/ci_kb_output
         echo "Ingestion Smoke Test Succeeded!"
