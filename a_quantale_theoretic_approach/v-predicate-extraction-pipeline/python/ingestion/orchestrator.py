@@ -506,7 +506,7 @@ class MultiSourceOrchestrator:
                     for fact in adapter.stream_facts(limit=limit_per_source):
                         src_raw += 1
                         total_raw += 1
-                        if not validator.validate_record(fact):
+                        if not validator.validate_record(fact, expected_source=src_key):
                             continue
 
                         src_norm += 1
@@ -570,7 +570,7 @@ class MultiSourceOrchestrator:
                                 register_record(norm)
 
                         for fact in casl_transform(norm):
-                            if not validator.validate_record(fact):
+                            if not validator.validate_record(fact, expected_source=src_key):
                                 continue
                             src_facts_count += 1
                             total_facts_streamed += 1
@@ -584,7 +584,7 @@ class MultiSourceOrchestrator:
                                 s.write_fact(fact)
 
                         for fact in property_world_transform(norm):
-                            if not validator.validate_record(fact):
+                            if not validator.validate_record(fact, expected_source=src_key):
                                 continue
                             src_facts_count += 1
                             total_facts_streamed += 1
@@ -628,7 +628,11 @@ class MultiSourceOrchestrator:
                     "license": license_str,
                     "uri": uri,
                     "artifact": art_dict,
-                    "facts_emitted": src_facts_count if src_facts_count else src_raw,
+                    "facts_emitted": (
+                        src_facts_count
+                        if supports_canonical_stream
+                        else (src_facts_count if src_facts_count else src_raw)
+                    ),
                     "casl_facts": src_casl,
                     "property_world_facts": src_pw,
                     "jsonl_facts": src_jsonl,

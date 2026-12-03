@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 import weakref
 
 from .sinks import fact_to_dict
@@ -26,8 +26,13 @@ from v_predicate_contract import (
 
 QUALITY_REPORT_VERSION = "quality-report/1"
 _SYMBOL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_PROV_LINE_SOURCE_RE = re.compile(
+    r"\(evidence_provenance\s+[A-Za-z_][A-Za-z0-9_]*\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
 _MISSING = object()
 _MAX_DIAGNOSTIC_ERRORS = 50
+_MAX_REPORTED_PREDICATE_HEADS = 256
+_PREDICATE_HEAD_AGGREGATION_POLICY = "top_k_by_frequency_desc_head_asc"
 
 _VALID_ORIGINS = frozenset(origin.value for origin in FactOrigin)
 _VALID_KINDS = frozenset(kind.value for kind in FactKind)
@@ -342,6 +347,7 @@ class StreamingQualityValidator:
         batch_size: int = 5000,
         strict_unique: bool = True,
         raise_on_error: bool = True,
+        allowed_sources: Optional[AbstractSet[str]] = None,
     ) -> None:
         self._temp_dir: Optional[tempfile.TemporaryDirectory[str]] = None
         if db_path is None:
@@ -355,6 +361,9 @@ class StreamingQualityValidator:
         self._batch_size = max(1, batch_size)
         self._strict_unique = strict_unique
         self._raise_on_error = raise_on_error
+        self._allowed_sources: Optional[frozenset[str]] = (
+            frozenset(allowed_sources) if allowed_sources is not None else None
+        )
         self._in_tx = False
         self._pending_ops = 0
         self._closed = False
@@ -393,6 +402,11 @@ class StreamingQualityValidator:
             "property_id TEXT NOT NULL, "
             "eval_perspective TEXT NOT NULL)"
         )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS predicate_heads ("
+            "head TEXT PRIMARY KEY, "
+            "count INTEGER NOT NULL)"
+        )
 
         self._finalizer = weakref.finalize(
             self,
@@ -414,7 +428,8 @@ class StreamingQualityValidator:
         self._origin_counts: Dict[str, int] = defaultdict(int)
         self._perspective_counts: Dict[str, int] = defaultdict(int)
         self._kind_counts: Dict[str, int] = defaultdict(int)
-        self._predicate_head_counts: Dict[str, int] = defaultdict(int)
+        self._distinct_predicate_heads = 0
+        self._bounded_predicate_heads: Dict[str, int] = {}
 
         self._min_strength: Optional[float] = None
         self._max_strength: Optional[float] = None
@@ -480,7 +495,6 @@ class StreamingQualityValidator:
         origin_val: str,
         kind_val: str,
         perspective: Optional[str],
-        predicate_head: Optional[str],
         strength: float,
         confidence: float,
     ) -> None:
@@ -490,8 +504,6 @@ class StreamingQualityValidator:
         self._kind_counts[kind_val] += 1
         if perspective is not None:
             self._perspective_counts[perspective] += 1
-        if predicate_head:
-            self._predicate_head_counts[predicate_head] += 1
 
         self._min_strength = strength if self._min_strength is None else min(self._min_strength, strength)
         self._max_strength = strength if self._max_strength is None else max(self._max_strength, strength)
@@ -515,7 +527,12 @@ class StreamingQualityValidator:
         if perspective is not None:
             bucket["perspectives"][perspective] += 1
 
-    def validate_record(self, record: Any) -> bool:
+    def validate_record(
+        self,
+        record: Any,
+        *,
+        expected_source: Optional[str] = None,
+    ) -> bool:
         """Validate a single record against v-predicate/1 and register identifiers in SQLite.
 
         Returns True when accepted as a new record, or False when deduplicated (or rejected in
@@ -530,6 +547,16 @@ class StreamingQualityValidator:
             kind_val = _validate_kind(record)
             strength, confidence = _validate_truth(record)
             source, transformation, origin_val = _validate_provenance(record)
+            if expected_source is not None and source != expected_source:
+                raise ContractValidationError(
+                    f"provenance.source {source!r} does not match active ingestion source "
+                    f"{expected_source!r}"
+                )
+            if self._allowed_sources is not None and source not in self._allowed_sources:
+                raise ContractValidationError(
+                    f"provenance.source {source!r} is absent from declared source lineage "
+                    f"{sorted(self._allowed_sources)}"
+                )
             details = _validate_kind_specific_fields(
                 record, kind_val, transformation, origin_val, confidence
             )
@@ -616,12 +643,19 @@ class StreamingQualityValidator:
                 (ev_id, property_id, perspective or ""),
             )
 
+        predicate_head = details["predicate_head"]
+        if predicate_head:
+            self._conn.execute(
+                "INSERT INTO predicate_heads(head, count) VALUES (?, 1) "
+                "ON CONFLICT(head) DO UPDATE SET count = count + 1",
+                (predicate_head,),
+            )
+
         self._update_histograms(
             source=source,
             origin_val=origin_val,
             kind_val=kind_val,
             perspective=perspective,
-            predicate_head=details["predicate_head"],
             strength=strength,
             confidence=confidence,
         )
@@ -713,6 +747,26 @@ class StreamingQualityValidator:
             "total_property_world_mappings": equal_cnt + cross_cnt,
             "pairs": dict(sorted(pairs.items())),
         }
+
+        cnt_heads_cur = self._conn.execute("SELECT COUNT(*) FROM predicate_heads")
+        try:
+            row = cnt_heads_cur.fetchone()
+            self._distinct_predicate_heads = int(row[0]) if row else 0
+        finally:
+            cnt_heads_cur.close()
+
+        top_heads_cur = self._conn.execute(
+            "SELECT head, count FROM predicate_heads "
+            "ORDER BY count DESC, head ASC LIMIT ?",
+            (_MAX_REPORTED_PREDICATE_HEADS,),
+        )
+        try:
+            self._bounded_predicate_heads = {
+                str(head): int(cnt) for head, cnt in top_heads_cur
+            }
+        finally:
+            top_heads_cur.close()
+
         self._finalized = True
 
         if ref_errors and self._raise_on_error:
@@ -853,7 +907,13 @@ class StreamingQualityValidator:
             "cross_perspective_mappings": self._cross_perspective,
             "relation_coverage": {
                 "by_kind": dict(sorted(self._kind_counts.items())),
-                "predicate_heads": dict(sorted(self._predicate_head_counts.items())),
+                "distinct_predicate_heads": self._distinct_predicate_heads,
+                "predicate_head_limit": _MAX_REPORTED_PREDICATE_HEADS,
+                "predicate_heads_truncated": (
+                    self._distinct_predicate_heads > _MAX_REPORTED_PREDICATE_HEADS
+                ),
+                "predicate_head_policy": _PREDICATE_HEAD_AGGREGATION_POLICY,
+                "predicate_heads": dict(sorted(self._bounded_predicate_heads.items())),
             },
             "casl_elements": casl_elements,
             "property_world_mappings": pw_mappings,
@@ -961,7 +1021,9 @@ def _verify_manifest(
                 errors.append(f"SHA-256 mismatch for {filename}")
 
     raw_sources = manifest.get("sources")
-    if isinstance(raw_sources, dict):
+    if not isinstance(raw_sources, dict):
+        errors.append("Manifest declares invalid or missing sources lineage")
+    else:
         for src_key in sorted(raw_sources):
             src_info = raw_sources[src_key]
             if not isinstance(src_info, dict):
@@ -1048,10 +1110,19 @@ def _check_stale_sources(
     }
 
 
+def _is_safe_snapshot_file(file_path: Path, target_dir: Path) -> bool:
+    """Return True if file_path is a regular file contained within target_dir."""
+    if file_path.is_symlink() and file_path.resolve().parent != target_dir:
+        return False
+    return file_path.is_file()
+
+
 def _stream_audit_files(
     target_dir: Path,
     validator: StreamingQualityValidator,
     parity_conn: sqlite3.Connection,
+    *,
+    allowed_sources: Optional[AbstractSet[str]] = None,
 ) -> Tuple[Dict[str, Any], List[str]]:
     jsonl_path = target_dir / "canonical_records.jsonl"
     casl_path = target_dir / "V_CASL_Facts.metta"
@@ -1061,8 +1132,17 @@ def _stream_audit_files(
     malformed_metta = 0
     extra_errors: List[str] = []
 
-    has_jsonl = jsonl_path.is_file()
-    has_metta = casl_path.is_file() or pw_path.is_file()
+    for candidate in (jsonl_path, casl_path, pw_path):
+        if candidate.is_symlink() and candidate.resolve().parent != target_dir:
+            if len(extra_errors) < _MAX_DIAGNOSTIC_ERRORS:
+                extra_errors.append(
+                    f"Symlink {candidate.name} escapes snapshot directory"
+                )
+
+    has_jsonl = _is_safe_snapshot_file(jsonl_path, target_dir)
+    has_metta = _is_safe_snapshot_file(casl_path, target_dir) or _is_safe_snapshot_file(
+        pw_path, target_dir
+    )
 
     if has_jsonl:
         parity_conn.execute("BEGIN")
@@ -1078,15 +1158,11 @@ def _stream_audit_files(
                     malformed_jsonl += 1
                     msg = f"canonical_records.jsonl line {line_no}: malformed JSON ({err})"
                     validator.record_external_rejection(msg)
-                    if len(extra_errors) < _MAX_DIAGNOSTIC_ERRORS:
-                        extra_errors.append(msg)
                     continue
                 if not isinstance(rec, dict):
                     malformed_jsonl += 1
                     msg = f"canonical_records.jsonl line {line_no}: expected JSON object"
                     validator.record_external_rejection(msg)
-                    if len(extra_errors) < _MAX_DIAGNOSTIC_ERRORS:
-                        extra_errors.append(msg)
                     continue
 
                 validator.validate_record(rec)
@@ -1105,7 +1181,7 @@ def _stream_audit_files(
         parity_conn.execute("COMMIT")
 
     for metta_path in (casl_path, pw_path):
-        if not metta_path.is_file():
+        if not _is_safe_snapshot_file(metta_path, target_dir):
             continue
         parity_conn.execute("BEGIN")
         ops = 0
@@ -1120,20 +1196,30 @@ def _stream_audit_files(
                     if len(extra_errors) < _MAX_DIAGNOSTIC_ERRORS:
                         extra_errors.append(msg)
                     continue
+                if "(≞ (evidence_provenance " in line:
+                    m = _PROV_LINE_SOURCE_RE.search(line)
+                    if m is not None:
+                        prov_source = m.group(1)
+                        if allowed_sources is not None and prov_source not in allowed_sources:
+                            validator.record_external_rejection(
+                                f"{metta_path.name} line {line_no}: provenance source "
+                                f"{prov_source!r} is absent from declared source lineage "
+                                f"{sorted(allowed_sources)}"
+                            )
+                    continue
                 parts = line.split(None, 2)
                 if len(parts) >= 2:
                     ev_id = parts[1]
-                    if not ev_id.endswith("_provenance"):
-                        parity_conn.execute(
-                            "INSERT INTO parity(evidence_id, in_jsonl, in_metta) VALUES (?, 0, 1) "
-                            "ON CONFLICT(evidence_id) DO UPDATE SET in_metta = 1",
-                            (ev_id,),
-                        )
-                        ops += 1
-                        if ops >= 5000:
-                            parity_conn.execute("COMMIT")
-                            parity_conn.execute("BEGIN")
-                            ops = 0
+                    parity_conn.execute(
+                        "INSERT INTO parity(evidence_id, in_jsonl, in_metta) VALUES (?, 0, 1) "
+                        "ON CONFLICT(evidence_id) DO UPDATE SET in_metta = 1",
+                        (ev_id,),
+                    )
+                    ops += 1
+                    if ops >= 5000:
+                        parity_conn.execute("COMMIT")
+                        parity_conn.execute("BEGIN")
+                        ops = 0
         parity_conn.execute("COMMIT")
 
     jsonl_only = 0
@@ -1166,7 +1252,7 @@ def _stream_audit_files(
 
     return (
         {
-            "checked": has_jsonl or has_metta,
+            "checked": has_jsonl and has_metta,
             "jsonl_only_count": jsonl_only,
             "metta_only_count": metta_only,
             "malformed_jsonl_lines": malformed_jsonl,
@@ -1190,6 +1276,11 @@ def audit_snapshot(
 
     manifest, manifest_errors, lineage = _verify_manifest(target_dir)
     stale_checks = _check_stale_sources(manifest, expected_artifacts)
+    declared_sources: Optional[frozenset[str]] = (
+        frozenset(lineage.keys())
+        if isinstance(manifest, dict) and isinstance(manifest.get("sources"), dict)
+        else None
+    )
 
     for stale in stale_checks.get("stale_sources", []):
         manifest_errors.append(
@@ -1215,9 +1306,13 @@ def audit_snapshot(
                 db_path=val_db,
                 strict_unique=True,
                 raise_on_error=False,
+                allowed_sources=declared_sources,
             ) as validator:
                 parity_checks, stream_errors = _stream_audit_files(
-                    target_dir, validator, parity_conn
+                    target_dir,
+                    validator,
+                    parity_conn,
+                    allowed_sources=declared_sources,
                 )
                 validator.finalize_validation()
                 parity_checks["manifest_errors"] = list(manifest_errors)
