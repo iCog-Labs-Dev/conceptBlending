@@ -311,7 +311,7 @@ class PerspectiveEvidenceExtractor:
             values = sorted(groups[key], key=lambda item: item.evidence_id)
             value = ProductQuantale.bottom(universe)
             for item in values:
-                value = value + item.value
+                value = value.join(item.value)
             evidence_ids = tuple(item.evidence_id for item in values)
             merged_id = (
                 evidence_ids[0]

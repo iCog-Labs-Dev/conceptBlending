@@ -46,8 +46,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument(
         "--provider",
         choices=("canonical-jsonl", "metta", "pathmap", "raw"),
-        default="canonical-jsonl",
-        help="Storage adapter used to derive properties, worlds, and relations.",
+        default=None,
+        help="Storage adapter (defaults to canonical JSONL, or raw for legacy manual inputs).",
     )
     result.add_argument(
         "--pathmap-cli",
@@ -76,6 +76,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     if not args.evidence:
         raise SystemExit("at least one evidence source is required")
+    if args.provider is None:
+        args.provider = "raw" if args.properties or args.worlds else "canonical-jsonl"
 
     if args.provider == "raw":
         if not args.properties or not args.worlds:
