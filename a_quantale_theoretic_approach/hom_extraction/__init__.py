@@ -33,6 +33,11 @@ from .extraction import (
     ExtractionDiagnostic,
     PerspectiveEvidenceExtractor,
 )
+from .providers import (
+    CanonicalJsonlEvidenceProvider,
+    MettaVPredicateEvidenceProvider,
+    PathMapEvidenceProvider,
+)
 from .serialization import (
     EVIDENCE_SCHEMA,
     REQUEST_SCHEMA,
@@ -51,6 +56,7 @@ from .serialization import (
 
 __all__ = [
     "ConceptAtomspaceReader",
+    "CanonicalJsonlEvidenceProvider",
     "EVIDENCE_SCHEMA",
     "EvidenceOrigin",
     "EvidenceProvider",
@@ -64,6 +70,7 @@ __all__ = [
     "HomTrace",
     "PerspectivePolicy",
     "PerspectiveEvidenceExtractor",
+    "PathMapEvidenceProvider",
     "PropertyObject",
     "PropertyEvidence",
     "ProviderRelationEvidence",
@@ -73,6 +80,7 @@ __all__ = [
     "RelationEvidence",
     "RelationshipEvidence",
     "SpaceKind",
+    "MettaVPredicateEvidenceProvider",
     "WorldSupportEvidence",
     "category_to_metta",
     "canonical_identifier",

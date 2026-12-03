@@ -69,6 +69,7 @@ def _property_to_dict(value: PropertyObject) -> dict[str, Any]:
         "perspective": value.perspective,
         "support": _q_to_dict(value.support),
         "provenance": list(value.provenance),
+        "world_contexts": [list(item) for item in value.world_contexts],
     }
 
 
@@ -82,6 +83,9 @@ def _property_from_dict(
         perspective=str(value["perspective"]),
         support=_q_from_dict(value["support"], universe),
         provenance=tuple(value.get("provenance", ())),
+        world_contexts=tuple(
+            (str(item[0]), str(item[1])) for item in value.get("world_contexts", ())
+        ),
     )
 
 

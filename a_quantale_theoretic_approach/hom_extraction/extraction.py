@@ -192,6 +192,13 @@ class PerspectiveEvidenceExtractor:
                     perspective=perspective_key,
                     support=ProductQuantale.from_worlds(worlds, degree, universe),
                     provenance=provenance,
+                    world_contexts=tuple(
+                        (
+                            canonical_identifier(item.evaluation_perspective),
+                            canonical_identifier(item.world),
+                        )
+                        for item in supports
+                    ),
                 )
             )
 
@@ -267,6 +274,8 @@ class PerspectiveEvidenceExtractor:
             )
 
         evidence = self._merge_relations(normalized, universe)
+        for message in sorted(set(self.provider.diagnostics())):
+            diagnostics.append(ExtractionDiagnostic("provider-evidence", message))
         status = ExtractionStatus.INCOMPLETE if diagnostics else ExtractionStatus.COMPLETE
         return EvidenceExtractionResult(
             status,

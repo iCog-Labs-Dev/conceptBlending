@@ -60,6 +60,9 @@ class PropertyObject:
     perspective: str
     support: ProductQuantale = field(compare=False, hash=False, repr=False)
     provenance: tuple[str, ...] = field(default=(), compare=False, hash=False)
+    world_contexts: tuple[tuple[str, str], ...] = field(
+        default=(), compare=False, hash=False
+    )
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "space_name", _required_text(self.space_name, "space_name"))
@@ -78,6 +81,21 @@ class PropertyObject:
             self,
             "provenance",
             tuple(_required_text(item, "provenance item") for item in self.provenance),
+        )
+        object.__setattr__(
+            self,
+            "world_contexts",
+            tuple(
+                sorted(
+                    {
+                        (
+                            _required_text(perspective, "world context perspective"),
+                            _required_text(world, "world context world"),
+                        )
+                        for perspective, world in self.world_contexts
+                    }
+                )
+            ),
         )
 
     @property

@@ -138,6 +138,10 @@ class EvidenceProvider(ABC):
     def relations(self, concept: str, perspective: str) -> Iterable[RelationEvidence]:
         """Yield relationship evidence potentially connecting selected properties."""
 
+    def diagnostics(self) -> tuple[str, ...]:
+        """Return deterministic provider-level unsupported/malformed evidence notices."""
+        return ()
+
 
 @dataclass(frozen=True)
 class InMemoryEvidenceProvider(EvidenceProvider):
