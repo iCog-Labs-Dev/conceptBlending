@@ -76,8 +76,9 @@ Located in `python/ingestion/quality.py` (re-exported via `StreamingRecordValida
   - `pending_op_sigs(evidence_id, edge_id)`
   - `pending_pred_sigs(evidence_id, edge_id)`
   - `pending_pw_refs(evidence_id, property_id, eval_perspective)`
-- Per-record contract validation checks symbol syntax (`_SYMBOL`), primary edge equality (`evidence_id == edge_id`), finite `[0, 1]` `TruthValue`, non-empty `Provenance` fields + valid `FactOrigin`, generated-world origin invariant, canonical `snake_case` `Perspective` & role bindings, and balanced MeTTa expressions.
-- `finalize_validation()` executes bounded SQL `LEFT JOIN ... WHERE ... IS NULL LIMIT 20` queries via `.fetchmany(20)` and aggregates `cross_perspective_mappings` via `JOIN prop_decls` so cross-perspective property-world assertions are preserved regardless of record ordering.
+  - `predicate_heads(head TEXT PRIMARY KEY, count INTEGER NOT NULL)`
+- Per-record contract validation checks symbol syntax (`_SYMBOL`), primary edge equality (`evidence_id == edge_id`), finite `[0, 1]` `TruthValue`, non-empty `Provenance` fields + valid `FactOrigin`, strict source-lineage binding (`expected_source=src_key` during orchestrator streaming; `allowed_sources=set(manifest["sources"])` across JSONL and `.metta` provenance lines during `audit_snapshot()`), generated-world origin invariant, canonical `snake_case` `Perspective` & role bindings, and balanced MeTTa expressions.
+- `finalize_validation()` executes bounded SQL `LEFT JOIN ... WHERE ... IS NULL LIMIT 20` queries via `.fetchmany(20)`, aggregates `cross_perspective_mappings` via `JOIN prop_decls`, and computes bounded predicate-head reporting (`distinct_predicate_heads`, `predicate_head_limit=256`, `predicate_heads_truncated`, and Top-256 `predicate_heads` via `ORDER BY count DESC, head ASC LIMIT 256`) so both streaming and report emission remain strictly $O(1)$ RAM even under high-cardinality `PredicateFact` streams.
 - `build_quality_report()` generates deterministic `quality_report.json` (`report_version="quality-report/1"`, `sort_keys=True`, zero timestamps or nonces), written and `fsync`-ed inside `generations/<gen>/` before `run_manifest.json` and `current` pointer switching.
 - `audit_snapshot(snapshot_dir, *, expected_artifacts=None, strict=True)` streams `canonical_records.jsonl`, `V_CASL_Facts.metta`, and `V_PropertyWorldKB.metta` through bounded SQLite parity and validation indexes (`PRAGMA cache_size = -4096`), verifies `run_manifest.json` SHA-256 digests and byte sizes, and detects stale source artifacts when `expected_artifacts` is supplied.
 - `MultiSourceOrchestrator.validate_generation(output_dir, generation)` verifies generation naming safety, manifest contract/status fields, `quality_report.json` integrity, byte sizes, and 64-char SHA-256 digests of every declared file.
@@ -98,6 +99,14 @@ The manifest records deterministic metadata for every published generation:
   "validation": {
     "status": "PASSED",
     "error_count": 0
+  },
+  "quality_summary": {
+    "accepted_facts": 230,
+    "rejected_facts": 0,
+    "duplicates_deduplicated": 0,
+    "duplicate_conflicts": 0,
+    "unresolved_references": 0,
+    "stale_sources_count": 0
   },
   "summary": {
     "total_facts_emitted": 230,
@@ -160,6 +169,12 @@ The manifest records deterministic metadata for every published generation:
       "filename": "PropertyWorldKB.metta",
       "path": ".../generations/gen-20261201T180000Z-1a2b3c4d/PropertyWorldKB.metta",
       "size_bytes": 27000,
+      "sha256": "..."
+    },
+    {
+      "filename": "quality_report.json",
+      "path": ".../generations/gen-20261201T180000Z-1a2b3c4d/quality_report.json",
+      "size_bytes": 7300,
       "sha256": "..."
     }
   ]
