@@ -12,6 +12,7 @@ import resource
 import subprocess
 import sys
 import tempfile
+from typing import Any
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -26,21 +27,31 @@ from ingestion.go_adapter import GeneOntologyAdapter
 from ingestion.openmath_adapter import OpenMathAdapter
 from ingestion.orchestrator import MultiSourceOrchestrator
 from ingestion.quality import (
+    _MAX_REPORTED_PREDICATE_HEADS,
     QUALITY_REPORT_VERSION,
     StreamingQualityValidator,
     audit_snapshot,
     record_content_sha256,
 )
+from ingestion.sinks import JsonlFileSink, MettaFileSink
 from v_predicate_contract import (
     CONTRACT_VERSION,
+    PERSPECTIVE_ROLES,
+    AxiomFact,
     ContractValidationError,
     FactOrigin,
+    OperationFact,
+    OperationSignatureFact,
     Perspective,
+    PerspectiveDefinitionFact,
+    PerspectiveMatchFact,
     PredicateFact,
+    PredicateSignatureFact,
     PropertyFact,
     PropertyWorldFact,
     Provenance,
     SortFact,
+    SubperspectiveFact,
     TruthValue,
 )
 
@@ -94,7 +105,7 @@ class _MixedScaleAdapter(BaseSourceAdapter):
         t_casl = TruthValue(0.95, 0.90)
         t_pw = TruthValue(0.85, 0.80)
         for i in range(total):
-            mod = i % 3
+            mod = i % 4
             if mod == 0:
                 ev_id = f"ev_scale_sort_{i}"
                 yield SortFact(
@@ -107,6 +118,17 @@ class _MixedScaleAdapter(BaseSourceAdapter):
                     provenance=prov,
                 )
             elif mod == 1:
+                ev_id = f"ev_scale_pred_{i}"
+                yield PredicateFact(
+                    evidence_id=ev_id,
+                    edge_id=ev_id,
+                    concept=f"concept_{i}",
+                    perspective=Perspective.STRUCTURAL_COMPOSITION,
+                    predicate=f"(rel_head_{i} concept_{i} entity)",
+                    truth=t_casl,
+                    provenance=prov,
+                )
+            elif mod == 2:
                 ev_id = f"ev_scale_prop_{i}"
                 yield PropertyFact(
                     evidence_id=ev_id,
@@ -385,8 +407,10 @@ class TestQualityReporting(unittest.TestCase):
             ]
 
             for label, factory in cases:
+                src_override = "wordnet" if label == "generated_world_asserted" else "test_src"
+
                 class _FaultyAdapter(BaseSourceAdapter):
-                    source_name = f"faulty_{label}"
+                    source_name = src_override
 
                     def fetch(self, download: bool = False, cache_dir: Path | None = None) -> Path:
                         return Path(label)
@@ -403,6 +427,134 @@ class TestQualityReporting(unittest.TestCase):
                     self.assertEqual(os.readlink(out_dir / "current"), base_link)
                     self.assertFalse((out_dir / "generations" / f"bad-{label}").exists())
                     self.assertEqual(list(out_dir.glob(".work-*")), [])
+
+    def test_source_lineage_binding_blocks_spoofing_live_and_audit(self) -> None:
+        """Blocks adapter-to-provenance spoofing in live ingestion and undeclared sources in offline audit."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            out_dir = Path(tmp_dir) / "lineage_test"
+            MultiSourceOrchestrator(adapters=[_MixedScaleAdapter(count=4)]).run_ingestion(
+                output_dir=out_dir,
+                generation="clean-base",
+            )
+            base_link = os.readlink(out_dir / "current")
+
+            # 1. Live spoofing: adapter declares source_name='wordnet' but emits 'gene_ontology' or unknown source
+            for spoofed_src in ("gene_ontology", "completely_unknown_source"):
+                class _SpoofedAdapter(BaseSourceAdapter):
+                    source_name = "wordnet"
+
+                    def fetch(self, download: bool = False, cache_dir: Path | None = None) -> Path:
+                        return Path("spoof")
+
+                    def stream_facts(self, limit: int | None = None):
+                        yield SortFact(
+                            evidence_id="ev_spoof_live_1",
+                            edge_id="ev_spoof_live_1",
+                            concept="entity",
+                            perspective=Perspective.TAXONOMIC_KIND,
+                            sort="thing",
+                            truth=TruthValue(0.95, 0.90),
+                            provenance=_make_prov(spoofed_src),
+                        )
+
+                with self.subTest(live_spoof=spoofed_src):
+                    with self.assertRaisesRegex(
+                        ContractValidationError,
+                        "does not match active ingestion source",
+                    ):
+                        MultiSourceOrchestrator(adapters=[_SpoofedAdapter()]).run_ingestion(
+                            output_dir=out_dir,
+                            generation=f"spoof-{spoofed_src}",
+                        )
+                    self.assertEqual(os.readlink(out_dir / "current"), base_link)
+                    self.assertFalse((out_dir / "generations" / f"spoof-{spoofed_src}").exists())
+                    self.assertEqual(list(out_dir.glob(".work-*")), [])
+
+            # 2. Offline audit: canonical_records.jsonl / V_CASL_Facts.metta record with undeclared source
+            gen_dir = out_dir / "generations" / "clean-base"
+            jsonl_path = gen_dir / "canonical_records.jsonl"
+            casl_path = gen_dir / "V_CASL_Facts.metta"
+            manifest_path = gen_dir / "run_manifest.json"
+            orig_jsonl = jsonl_path.read_text(encoding="utf-8")
+            orig_casl = casl_path.read_text(encoding="utf-8")
+            orig_manifest = manifest_path.read_text(encoding="utf-8")
+
+            rogue_record = {
+                "evidence_id": "ev_rogue_offline_1",
+                "kind": "sort",
+                "edge_id": "ev_rogue_offline_1",
+                "concept": "rogue_concept",
+                "perspective": "taxonomic_kind",
+                "sort": "entity",
+                "truth": {"strength": 0.9, "confidence": 0.9},
+                "provenance": {
+                    "source": "rogue_undeclared_source",
+                    "source_record_id": "rogue_1",
+                    "source_uri": "http://example.org/rogue",
+                    "source_version": "1.0",
+                    "license": "MIT",
+                    "transformation": "rogue_tx",
+                    "origin": "asserted",
+                },
+            }
+            jsonl_path.write_text(
+                orig_jsonl + json.dumps(rogue_record, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            casl_path.write_text(
+                orig_casl
+                + "(: ev_rogue_offline_1 (≞ (has_sort ev_rogue_offline_1 rogue_concept taxonomic_kind entity) (stv 0.900 0.900)))\n"
+                + "(: ev_rogue_offline_1_provenance (≞ (evidence_provenance ev_rogue_offline_1 rogue_undeclared_source rogue_1 http://example.org/rogue 1.0 MIT rogue_tx asserted) (stv 1.000 1.000)))\n",
+                encoding="utf-8",
+            )
+            # Re-sign manifest file entries (except manifest['sources']) to isolate lineage check
+            manifest_obj = json.loads(orig_manifest)
+            for entry in manifest_obj["output_files"]:
+                fpath = gen_dir / entry["filename"]
+                entry["size_bytes"] = fpath.stat().st_size
+                entry["sha256"] = _file_sha256(fpath)
+            manifest_path.write_text(json.dumps(manifest_obj, indent=2), encoding="utf-8")
+
+            rogue_report = audit_snapshot(gen_dir, strict=False)
+            self.assertEqual(rogue_report["validation"]["status"], "FAILED")
+            self.assertGreaterEqual(rogue_report["summary"]["rejected_facts"], 2)
+            self.assertTrue(
+                any("absent from declared source lineage" in err for err in rogue_report["validation"]["errors"]),
+                f"Expected lineage error in {rogue_report['validation']['errors']}",
+            )
+            with self.assertRaisesRegex(ContractValidationError, "absent from declared source lineage"):
+                audit_snapshot(gen_dir, strict=True)
+
+            # 3. Verify evidence_id legitimately ending in '_provenance' passes parity & audit cleanly
+            jsonl_path.write_text(orig_jsonl, encoding="utf-8")
+            casl_path.write_text(orig_casl, encoding="utf-8")
+            manifest_path.write_text(orig_manifest, encoding="utf-8")
+
+            class _ProvenanceSuffixAdapter(BaseSourceAdapter):
+                source_name = "suffix_src"
+
+                def fetch(self, download: bool = False, cache_dir: Path | None = None) -> Path:
+                    return Path("suffix")
+
+                def stream_facts(self, limit: int | None = None):
+                    yield SortFact(
+                        evidence_id="ev_legit_provenance",
+                        edge_id="ev_legit_provenance",
+                        concept="entity",
+                        perspective=Perspective.TAXONOMIC_KIND,
+                        sort="thing",
+                        truth=TruthValue(0.95, 0.90),
+                        provenance=_make_prov("suffix_src"),
+                    )
+
+            suffix_dir = Path(tmp_dir) / "suffix_ok"
+            MultiSourceOrchestrator(adapters=[_ProvenanceSuffixAdapter()]).run_ingestion(
+                output_dir=suffix_dir,
+                generation="suffix-gen",
+            )
+            suffix_report = audit_snapshot(suffix_dir, strict=True)
+            self.assertEqual(suffix_report["parity_checks"]["jsonl_only_count"], 0)
+            self.assertEqual(suffix_report["parity_checks"]["metta_only_count"], 0)
 
     def test_stale_snapshot_and_corrupt_audit_detection(self) -> None:
         """Detects stale source checksums/versions, JSONL/MeTTa parity drift, corrupt manifests, and unbalanced MeTTa."""
@@ -600,12 +752,102 @@ class TestQualityReporting(unittest.TestCase):
 
                 self.assertLess(run_rss[n], 400.0)
                 self.assertLess(audit_rss[n], 400.0)
+                if n == 90_000:
+                    expected_unique_heads = n // 4
+                    self.assertEqual(
+                        report["relation_coverage"]["distinct_predicate_heads"],
+                        expected_unique_heads,
+                    )
+                    self.assertEqual(
+                        report["relation_coverage"]["predicate_head_limit"],
+                        _MAX_REPORTED_PREDICATE_HEADS,
+                    )
+                    self.assertTrue(report["relation_coverage"]["predicate_heads_truncated"])
+                    self.assertEqual(
+                        len(report["relation_coverage"]["predicate_heads"]),
+                        _MAX_REPORTED_PREDICATE_HEADS,
+                    )
 
         # Verify flat working-set RSS growth from 10k to 90k (9x scale)
         run_delta = run_rss[90_000] - run_rss[10_000]
         audit_delta = audit_rss[90_000] - audit_rss[10_000]
         self.assertLess(run_delta, 10.0, f"Ingestion RSS grew by {run_delta:.2f}MB from 10k to 90k")
         self.assertLess(audit_delta, 10.0, f"Audit RSS grew by {audit_delta:.2f}MB from 10k to 90k")
+
+    def test_validator_and_sinks_contain_no_unbounded_python_containers(self) -> None:
+        """Rule 23 & HE-13 introspection guard: no Python attribute scales with distinct FactKind symbols."""
+        cycles = 2_000  # 22,000+ high-cardinality facts spanning all 11 FactKind variants
+        prov = _make_prov("introspect_src")
+        truth = TruthValue(0.95, 0.90)
+
+        def _max_container_len(value: Any, seen: set[int]) -> int:
+            obj_id = id(value)
+            if obj_id in seen:
+                return 0
+            if isinstance(value, (dict, list, set, frozenset)):
+                seen.add(obj_id)
+                best = len(value)
+                items = value.values() if isinstance(value, dict) else value
+                for item in items:
+                    best = max(best, _max_container_len(item, seen))
+                return best
+            if isinstance(value, tuple):
+                seen.add(obj_id)
+                best = len(value)
+                for item in value:
+                    best = max(best, _max_container_len(item, seen))
+                return best
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            val = StreamingQualityValidator(strict_unique=True, allowed_sources={"introspect_src"})
+            jsonl_sink = JsonlFileSink(tmp_path / "all.jsonl", deduplicate=True)
+            metta_sink = MettaFileSink(tmp_path / "all.metta", deduplicate=True)
+            try:
+                for i in range(cycles):
+                    c = f"concept_{i}"
+                    records = [
+                        SortFact(f"ev_s_{i}", truth, prov, f"ev_s_{i}", c, Perspective.TAXONOMIC_KIND, f"sort_{i}"),
+                        OperationFact(f"ev_op_{i}", truth, prov, f"ev_op_{i}", c, Perspective.INFORMATION_COMPUTATIONAL, f"op_{i}"),
+                        OperationSignatureFact(f"ev_ops_{i}", truth, prov, f"ev_op_{i}", f"(arrow {c} {c})"),
+                        PredicateFact(f"ev_pr_{i}", truth, prov, f"ev_pr_{i}", c, Perspective.STRUCTURAL_COMPOSITION, f"(rel_head_{i} {c} entity)"),
+                        PredicateSignatureFact(f"ev_prs_{i}", truth, prov, f"ev_pr_{i}", f"(arrow {c} Boolean)"),
+                        AxiomFact(f"ev_ax_{i}", truth, prov, f"ev_ax_{i}", c, Perspective.INFORMATION_COMPUTATIONAL, f"(eq (op_{i} x) x)"),
+                        PropertyFact(f"ev_pf_{i}", truth, prov, f"ev_pf_{i}", c, Perspective.BEHAVIORAL_PROCESS, f"prop_{i}", f"pname_{i}"),
+                        PropertyWorldFact(f"ev_pw_{i}", truth, prov, f"ev_pw_{i}", f"prop_{i}", Perspective.SPATIAL_CONTEXT, f"world_{i}"),
+                        PerspectiveDefinitionFact(f"ev_pd_{i}", truth, prov, Perspective.TAXONOMIC_KIND, PERSPECTIVE_ROLES[Perspective.TAXONOMIC_KIND]),
+                        SubperspectiveFact(f"ev_sp_{i}", truth, prov, Perspective.BEHAVIORAL_PROCESS, Perspective.FUNCTIONAL_USE),
+                        PerspectiveMatchFact(f"ev_pm_{i}", truth, prov, Perspective.SPATIAL_CONTEXT, Perspective.TAXONOMIC_KIND, PERSPECTIVE_ROLES[Perspective.TAXONOMIC_KIND]),
+                    ]
+                    for rec in records:
+                        self.assertTrue(val.validate_record(rec, expected_source="introspect_src"))
+                        jsonl_sink.write_fact(rec)
+                        metta_sink.write_fact(rec)
+
+                jsonl_sink.flush()
+                metta_sink.flush()
+                val.finalize_validation()
+                report = val.build_quality_report()
+                self.assertEqual(report["relation_coverage"]["distinct_predicate_heads"], cycles)
+                self.assertEqual(len(report["relation_coverage"]["predicate_heads"]), _MAX_REPORTED_PREDICATE_HEADS)
+                self.assertTrue(report["relation_coverage"]["predicate_heads_truncated"])
+
+                for component_name, obj in (
+                    ("validator", val),
+                    ("jsonl_sink", jsonl_sink),
+                    ("metta_sink", metta_sink),
+                ):
+                    max_len = _max_container_len(vars(obj), set())
+                    self.assertLessEqual(
+                        max_len,
+                        _MAX_REPORTED_PREDICATE_HEADS,
+                        f"{component_name} retains unbounded Python container of len {max_len} across {cycles * 11} high-cardinality records!",
+                    )
+            finally:
+                jsonl_sink.close()
+                metta_sink.close()
+                val.close()
 
     def test_cli_audit_snapshot_flag(self) -> None:
         """Verifies ingest_cli.py --audit-snapshot passes on valid snapshot and fails non-zero on tamper."""
