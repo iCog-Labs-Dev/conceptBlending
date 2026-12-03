@@ -25,6 +25,7 @@ This architecture satisfies:
       AlgebraicSpecificationKB.metta -> V_CASL_Facts.metta
       V_PropertyWorldKB.metta                  # Primary Property-World KB
       PropertyWorldKB.metta -> V_PropertyWorldKB.metta
+      quality_report.json                      # Deterministic semantic-quality audit report
       run_manifest.json                        # Generation-exact lineage & SHA-256 digests
 ```
 
@@ -36,6 +37,7 @@ This architecture satisfies:
 | `V_PropertyWorldKB.metta` | MeTTa | Canonical property-to-possible-world knowledge base (properties, worlds, perspective matches). |
 | `AlgebraicSpecificationKB.metta` | Symlink Alias | Relative symlink to `V_CASL_Facts.metta` inside the generation directory. |
 | `PropertyWorldKB.metta` | Symlink Alias | Relative symlink to `V_PropertyWorldKB.metta` inside the generation directory. |
+| `quality_report.json` | JSON | Deterministic semantic-quality report (`quality-report/1`) covering validation counts, dedup/conflicts, provenance/origin coverage, perspective & cross-perspective mappings, relation coverage, truth-value audit, and adapter breakdowns. |
 | `run_manifest.json` | JSON | Cryptographic execution manifest linking generation outputs, source artifacts, SHA-256 checksums, byte sizes, and validation status. |
 
 ---
@@ -63,19 +65,22 @@ Located in `python/ingestion/sinks.py`:
 
 ---
 
-## 4. Disk-Backed `StreamingRecordValidator` & Generation Management
+## 4. Disk-Backed `StreamingQualityValidator`, `quality_report.json`, & Snapshot Auditing
 
-Located in `python/ingestion/orchestrator.py`:
-- `StreamingRecordValidator(db_path=None, batch_size=5000)` stores validation state in an isolated SQLite database (`index.sqlite`) outside the staged payload directory with `PRAGMA cache_size = -4096` (4 MiB RAM cap) and `PRAGMA temp_store = FILE`:
-  - `seen_evidence(evidence_id TEXT PRIMARY KEY)`
+Located in `python/ingestion/quality.py` (re-exported via `StreamingRecordValidator` in `python/ingestion/orchestrator.py`):
+- `StreamingQualityValidator(db_path=None, batch_size=5000, strict_unique=True)` stores validation state in an isolated SQLite database (`index.sqlite`) outside the staged payload directory with `PRAGMA cache_size = -4096` (4 MiB RAM cap) and `PRAGMA temp_store = FILE`:
+  - `seen_evidence(evidence_id TEXT PRIMARY KEY, content_sha256 TEXT NOT NULL)` — content-aware deduplication (`strict_unique=False` deduplicates identical `evidence_id` + `content_sha256` payloads and rejects differing-content conflicts with `ContractValidationError`; `strict_unique=True` rejects any duplicate).
   - `op_edges(edge_id TEXT PRIMARY KEY)`
   - `pred_edges(edge_id TEXT PRIMARY KEY)`
   - `prop_decls(property_id TEXT PRIMARY KEY, concept, perspective, property_name)`
   - `pending_op_sigs(evidence_id, edge_id)`
   - `pending_pred_sigs(evidence_id, edge_id)`
-  - `pending_pw_refs(evidence_id, property_id)`
-- `finalize_validation()` executes bounded SQL `LEFT JOIN ... WHERE ... IS NULL LIMIT 20` queries via `.fetchmany(20)` and raises `ContractValidationError` on missing edge or property references.
-- `MultiSourceOrchestrator.validate_generation(output_dir, generation)` verifies generation naming safety, manifest contract/status fields, byte sizes, and 64-char SHA-256 digests of every declared file.
+  - `pending_pw_refs(evidence_id, property_id, eval_perspective)`
+- Per-record contract validation checks symbol syntax (`_SYMBOL`), primary edge equality (`evidence_id == edge_id`), finite `[0, 1]` `TruthValue`, non-empty `Provenance` fields + valid `FactOrigin`, generated-world origin invariant, canonical `snake_case` `Perspective` & role bindings, and balanced MeTTa expressions.
+- `finalize_validation()` executes bounded SQL `LEFT JOIN ... WHERE ... IS NULL LIMIT 20` queries via `.fetchmany(20)` and aggregates `cross_perspective_mappings` via `JOIN prop_decls` so cross-perspective property-world assertions are preserved regardless of record ordering.
+- `build_quality_report()` generates deterministic `quality_report.json` (`report_version="quality-report/1"`, `sort_keys=True`, zero timestamps or nonces), written and `fsync`-ed inside `generations/<gen>/` before `run_manifest.json` and `current` pointer switching.
+- `audit_snapshot(snapshot_dir, *, expected_artifacts=None, strict=True)` streams `canonical_records.jsonl`, `V_CASL_Facts.metta`, and `V_PropertyWorldKB.metta` through bounded SQLite parity and validation indexes (`PRAGMA cache_size = -4096`), verifies `run_manifest.json` SHA-256 digests and byte sizes, and detects stale source artifacts when `expected_artifacts` is supplied.
+- `MultiSourceOrchestrator.validate_generation(output_dir, generation)` verifies generation naming safety, manifest contract/status fields, `quality_report.json` integrity, byte sizes, and 64-char SHA-256 digests of every declared file.
 - `MultiSourceOrchestrator.switch_generation(output_dir, generation)` (aliased as `rollback_generation`) validates the target generation and atomically swaps `<output_dir>/current` via `os.replace` + `fsync`.
 
 ---
@@ -182,4 +187,7 @@ python3 python/ingestion/ingest_cli.py --sources conceptnet --format jsonl
 
 # Validate stream without promoting to target directory
 python3 python/ingestion/ingest_cli.py --sources all --dry-run
+
+# Audit an existing published snapshot directory (or current/ generation)
+python3 python/ingestion/ingest_cli.py --audit-snapshot kb/generated
 ```
