@@ -8,7 +8,9 @@ from pathlib import Path
 import sys
 from typing import List, Optional
 
+from ingestion.acquisition import SourceAcquisitionError
 from ingestion.orchestrator import MultiSourceOrchestrator
+from v_predicate_contract import ContractValidationError
 
 
 def parse_sources(source_str: str) -> Optional[List[str]]:
@@ -92,6 +94,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Limit number of records extracted per source (useful for testing).",
     )
     parser.add_argument(
+        "--audit-snapshot",
+        type=str,
+        default=None,
+        help="Audit an existing published snapshot directory (or current/ generation) and exit non-zero on failure.",
+    )
+    parser.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -123,6 +131,39 @@ def main(args: Optional[List[str]] = None) -> int:
         print(f"Record Limit Per Source: {parsed_args.limit}")
 
     orchestrator = MultiSourceOrchestrator()
+
+    if parsed_args.audit_snapshot:
+        try:
+            report = orchestrator.audit_snapshot(
+                parsed_args.audit_snapshot,
+                sources=sources,
+                download=parsed_args.download,
+                force_refresh=parsed_args.force_refresh,
+                strict=False,
+            )
+        except (FileNotFoundError, ContractValidationError, SourceAcquisitionError) as err:
+            print(f"Audit Error: {err}", file=sys.stderr)
+            return 1
+
+        status = report["validation"]["status"]
+        summary_sec = report["summary"]
+        parity_sec = report.get("parity_checks", {})
+        print("\n=== Snapshot Audit Complete ===")
+        print(f"Snapshot Path:               {Path(parsed_args.audit_snapshot).resolve()}")
+        print(f"Validation Status:           {status}")
+        print(f"Accepted Facts:              {summary_sec['accepted_facts']}")
+        print(f"Rejected Facts:              {summary_sec['rejected_facts']}")
+        print(f"Unresolved References:       {summary_sec['unresolved_references']}")
+        print(f"Stale Sources:               {summary_sec['stale_sources_count']}")
+        print(
+            f"Parity Mismatches (J/M):     {parity_sec.get('jsonl_only_count', 0)}/{parity_sec.get('metta_only_count', 0)}"
+        )
+        if report["validation"]["errors"]:
+            print("Errors:")
+            for err_msg in report["validation"]["errors"][:10]:
+                print(f"  - {err_msg}")
+        return 0 if status == "PASSED" else 1
+
     summary = orchestrator.run_ingestion(
         sources=sources,
         limit_per_source=parsed_args.limit,
@@ -149,6 +190,15 @@ def main(args: Optional[List[str]] = None) -> int:
         print(f"Current Pointer:             {summary.current_dir}")
     if summary.manifest_path:
         print(f"Execution Manifest:          {summary.manifest_path}")
+    if summary.quality_report_path:
+        print(f"Quality Report:              {summary.quality_report_path}")
+    if summary.quality_summary:
+        print(
+            "Quality Summary:             "
+            f"accepted={summary.quality_summary.get('accepted_facts', 0)}, "
+            f"dedup={summary.quality_summary.get('duplicates_deduplicated', 0)}, "
+            f"conflicts={summary.quality_summary.get('duplicate_conflicts', 0)}"
+        )
     if summary.source_summaries:
         print("Source Provenance:")
         for src, info in summary.source_summaries.items():

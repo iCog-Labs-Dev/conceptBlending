@@ -170,8 +170,12 @@ class OpenMathAdapter(BaseSourceAdapter):
 
     def stream_facts(self, limit: Optional[int] = None) -> Iterator[FactRecord]:
         """Stream canonical typed V-predicate fact records under v-predicate/1."""
-        source_path = self.fetch(download=False)
-        definitions = list(self.parse_ocd(source_path))
+        artifact = (
+            self.last_artifact
+            if self.last_artifact is not None
+            else self.fetch_artifact(download=False)
+        )
+        source_path = artifact.local_path
         emitted_count = 0
         concept = "group"
 
@@ -193,7 +197,7 @@ class OpenMathAdapter(BaseSourceAdapter):
                 origin=FactOrigin.ASSERTED,
             )
 
-        for defn in definitions:
+        for defn in self.parse_ocd(source_path):
             name_raw = defn["name"]
             role = defn.get("role", "")
             name = safe_metta_symbol(name_raw)

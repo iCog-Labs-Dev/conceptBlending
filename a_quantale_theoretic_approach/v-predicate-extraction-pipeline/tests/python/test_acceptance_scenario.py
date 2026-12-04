@@ -53,12 +53,16 @@ class TestAcceptanceScenario(unittest.TestCase):
             canonical_jsonl = current_dir / "canonical_records.jsonl"
             casl_kb = current_dir / "AlgebraicSpecificationKB.metta"
             pw_kb = current_dir / "PropertyWorldKB.metta"
+            quality_rep = current_dir / "quality_report.json"
             manifest = current_dir / "run_manifest.json"
 
             self.assertTrue(canonical_jsonl.exists() and canonical_jsonl.stat().st_size > 0)
             self.assertTrue(casl_kb.exists() and casl_kb.stat().st_size > 0)
             self.assertTrue(pw_kb.exists() and pw_kb.stat().st_size > 0)
+            self.assertTrue(quality_rep.exists() and quality_rep.stat().st_size > 0)
             self.assertTrue(manifest.exists() and manifest.stat().st_size > 0)
+            self.assertEqual(summary.quality_report_path, out_dir / "generations" / summary.generation / "quality_report.json")
+            self.assertEqual(summary.quality_summary.get("accepted_facts"), 230)
 
             # Atomic staging/work directory must not be present
             self.assertFalse((out_dir / ".staging").exists())
@@ -146,6 +150,8 @@ class TestAcceptanceScenario(unittest.TestCase):
             pw_hash_b = _sha256(dir_b / "current" / "PropertyWorldKB.metta")
             jsonl_hash_a = _sha256(dir_a / "current" / "canonical_records.jsonl")
             jsonl_hash_b = _sha256(dir_b / "current" / "canonical_records.jsonl")
+            qr_hash_a = _sha256(dir_a / "current" / "quality_report.json")
+            qr_hash_b = _sha256(dir_b / "current" / "quality_report.json")
 
             self.assertEqual(
                 casl_hash_a,
@@ -161,6 +167,11 @@ class TestAcceptanceScenario(unittest.TestCase):
                 jsonl_hash_a,
                 jsonl_hash_b,
                 "canonical_records.jsonl is not deterministic across runs!",
+            )
+            self.assertEqual(
+                qr_hash_a,
+                qr_hash_b,
+                "quality_report.json is not deterministic across runs!",
             )
 
     def test_manifest_schema_and_completeness(self) -> None:
@@ -214,8 +225,10 @@ class TestAcceptanceScenario(unittest.TestCase):
                     "V_PropertyWorldKB.metta",
                     "AlgebraicSpecificationKB.metta",
                     "PropertyWorldKB.metta",
+                    "quality_report.json",
                 }.issubset(filenames)
             )
+            self.assertEqual(data["quality_summary"]["accepted_facts"], 230)
             for f_meta in out_files:
                 self.assertGreater(f_meta["size_bytes"], 0)
                 self.assertEqual(len(f_meta["sha256"]), 64)

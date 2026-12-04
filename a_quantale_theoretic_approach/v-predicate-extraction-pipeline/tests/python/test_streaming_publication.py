@@ -536,7 +536,7 @@ class TestStreamingPublication(unittest.TestCase):
 
                 def stream_facts(self, limit: int | None = None):
                     prov = Provenance(
-                        source="crash",
+                        source="crashing_adapter",
                         source_record_id="c1",
                         source_uri="http://crash.org",
                         source_version="1.0",

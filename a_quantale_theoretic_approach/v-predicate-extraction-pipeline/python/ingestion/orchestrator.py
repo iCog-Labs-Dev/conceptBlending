@@ -11,8 +11,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import sqlite3
-import tempfile
 from typing import (
     Any,
     Callable,
@@ -20,12 +18,10 @@ from typing import (
     Iterable,
     List,
     Optional,
-    Tuple,
     Union,
     cast,
 )
 import uuid
-import weakref
 
 from .base_adapter import BaseSourceAdapter
 from .chebi_adapter import ChebiAdapter
@@ -33,23 +29,21 @@ from .conceptnet_adapter import ConceptNetAdapter
 from .go_adapter import GeneOntologyAdapter
 from .models import KnowledgeSource
 from .openmath_adapter import OpenMathAdapter
+from .quality import (
+    QUALITY_REPORT_VERSION,
+    StreamingQualityValidator,
+    audit_snapshot as audit_snapshot_dir,
+)
 from .sinks import BaseSink, JsonlFileSink, MettaFileSink
 from .wordnet_adapter import WordNetAdapter
 from v_predicate_contract import (
     CONTRACT_VERSION,
     ContractValidationError,
     FactKind,
-    OperationFact,
-    OperationSignatureFact,
-    PredicateFact,
-    PredicateSignatureFact,
-    PropertyFact,
-    PropertyWorldFact,
 )
 
 PIPELINE_ROOT = Path(__file__).resolve().parents[2]
 logger = logging.getLogger(__name__)
-_SYMBOL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _GENERATION_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 
 _CASL_KINDS = frozenset(
@@ -134,254 +128,22 @@ def _atomic_switch_pointer(target_dir: Path, generation: str) -> Path:
     return current_link
 
 
-def _cleanup_validator_resources(
-    conn: sqlite3.Connection,
-    temp_dir: Optional[tempfile.TemporaryDirectory[str]],
-) -> None:
-    """Release SQLite handle and delete owned temp dir without holding self reference."""
-    try:
-        conn.close()
-    except sqlite3.Error:
-        pass
-    if temp_dir is not None:
-        try:
-            temp_dir.cleanup()
-        except OSError:
-            pass
-
-
-class StreamingRecordValidator:
-    """Bounded-RAM disk-backed SQLite streaming validator (cache_size = -4096 / 4 MiB cap).
-
-    Eliminates both FactRecord lists (HE-09) and O(N) Python index sets/dicts (HE-13).
-    """
+class StreamingRecordValidator(StreamingQualityValidator):
+    """Backward-compatible alias of StreamingQualityValidator with strict_unique=True default."""
 
     def __init__(
         self,
         db_path: Optional[Union[str, Path]] = None,
         batch_size: int = 5000,
+        strict_unique: bool = True,
+        raise_on_error: bool = True,
     ) -> None:
-        self._temp_dir: Optional[tempfile.TemporaryDirectory[str]] = None
-        if db_path is None:
-            self._temp_dir = tempfile.TemporaryDirectory(prefix=".validator-")
-            resolved_db = Path(self._temp_dir.name) / "index.sqlite"
-        else:
-            resolved_db = Path(db_path)
-            resolved_db.parent.mkdir(parents=True, exist_ok=True)
-
-        self._db_path = resolved_db
-        self._batch_size = max(1, batch_size)
-        self._in_tx = False
-        self._pending_ops = 0
-        self._closed = False
-
-        self._conn = sqlite3.connect(str(self._db_path), isolation_level=None)
-        self._conn.execute("PRAGMA journal_mode = OFF")
-        self._conn.execute("PRAGMA synchronous = OFF")
-        self._conn.execute("PRAGMA temp_store = FILE")
-        self._conn.execute("PRAGMA cache_size = -4096")
-        self._conn.execute("PRAGMA locking_mode = EXCLUSIVE")
-
-        self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS seen_evidence (evidence_id TEXT PRIMARY KEY)"
+        super().__init__(
+            db_path=db_path,
+            batch_size=batch_size,
+            strict_unique=strict_unique,
+            raise_on_error=raise_on_error,
         )
-        self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS op_edges (edge_id TEXT PRIMARY KEY)"
-        )
-        self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS pred_edges (edge_id TEXT PRIMARY KEY)"
-        )
-        self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS prop_decls ("
-            "property_id TEXT PRIMARY KEY, "
-            "concept TEXT NOT NULL, "
-            "perspective TEXT NOT NULL, "
-            "property_name TEXT NOT NULL)"
-        )
-        self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS pending_op_sigs ("
-            "evidence_id TEXT NOT NULL, edge_id TEXT NOT NULL)"
-        )
-        self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS pending_pred_sigs ("
-            "evidence_id TEXT NOT NULL, edge_id TEXT NOT NULL)"
-        )
-        self._conn.execute(
-            "CREATE TABLE IF NOT EXISTS pending_pw_refs ("
-            "evidence_id TEXT NOT NULL, property_id TEXT NOT NULL)"
-        )
-
-        self._finalizer = weakref.finalize(
-            self,
-            _cleanup_validator_resources,
-            self._conn,
-            self._temp_dir,
-        )
-
-    def _begin_if_needed(self) -> None:
-        if not self._in_tx:
-            self._conn.execute("BEGIN")
-            self._in_tx = True
-
-    def _commit_if_needed(self, force: bool = False) -> None:
-        if self._in_tx and (force or self._pending_ops >= self._batch_size):
-            self._conn.execute("COMMIT")
-            self._in_tx = False
-            self._pending_ops = 0
-
-    def validate_record(self, record: Any) -> None:
-        """Validate a single record's schema and register identifiers in SQLite on-the-fly."""
-        if self._closed:
-            raise RuntimeError("StreamingRecordValidator is closed")
-        self._begin_if_needed()
-
-        if hasattr(record, "evidence_id"):
-            ev_id = getattr(record, "evidence_id")
-            if not isinstance(ev_id, str):
-                raise ContractValidationError(
-                    f"evidence_id must be a string, received {ev_id!r}"
-                )
-            if not _SYMBOL.fullmatch(ev_id):
-                raise ContractValidationError(
-                    f"evidence_id must be a canonical MeTTa symbol, received {ev_id!r}"
-                )
-            cur = self._conn.execute(
-                "INSERT OR IGNORE INTO seen_evidence(evidence_id) VALUES (?)",
-                (ev_id,),
-            )
-            inserted = cur.rowcount == 1
-            cur.close()
-            if not inserted:
-                raise ContractValidationError(f"duplicate evidence_id: {ev_id}")
-
-        kind = getattr(record, "kind", None)
-        edge_id = getattr(record, "edge_id", None)
-        edge_id_str = str(edge_id) if edge_id is not None else None
-
-        if kind == FactKind.OPERATION or isinstance(record, OperationFact):
-            if edge_id_str:
-                self._conn.execute(
-                    "INSERT OR IGNORE INTO op_edges(edge_id) VALUES (?)",
-                    (edge_id_str,),
-                )
-        elif kind == FactKind.OPERATION_SIGNATURE or isinstance(record, OperationSignatureFact):
-            if edge_id_str and hasattr(record, "evidence_id"):
-                self._conn.execute(
-                    "INSERT INTO pending_op_sigs(evidence_id, edge_id) VALUES (?, ?)",
-                    (str(record.evidence_id), edge_id_str),
-                )
-        elif kind == FactKind.PREDICATE or isinstance(record, PredicateFact):
-            if edge_id_str:
-                self._conn.execute(
-                    "INSERT OR IGNORE INTO pred_edges(edge_id) VALUES (?)",
-                    (edge_id_str,),
-                )
-        elif kind == FactKind.PREDICATE_SIGNATURE or isinstance(record, PredicateSignatureFact):
-            if edge_id_str and hasattr(record, "evidence_id"):
-                self._conn.execute(
-                    "INSERT INTO pending_pred_sigs(evidence_id, edge_id) VALUES (?, ?)",
-                    (str(record.evidence_id), edge_id_str),
-                )
-        elif kind == FactKind.PROPERTY or isinstance(record, PropertyFact):
-            prop_id = getattr(record, "property_id", None)
-            concept = str(getattr(record, "concept", ""))
-            persp = getattr(record, "perspective", "")
-            persp_str = str(getattr(persp, "value", persp))
-            prop_name = str(getattr(record, "property_name", ""))
-            if prop_id:
-                prop_id_str = str(prop_id)
-                cur = self._conn.execute(
-                    "SELECT concept, perspective, property_name "
-                    "FROM prop_decls WHERE property_id = ?",
-                    (prop_id_str,),
-                )
-                prev = cur.fetchone()
-                cur.close()
-                if prev is not None:
-                    if prev != (concept, persp_str, prop_name):
-                        raise ContractValidationError(
-                            f"conflicting property declaration: {prop_id_str}"
-                        )
-                else:
-                    self._conn.execute(
-                        "INSERT INTO prop_decls("
-                        "property_id, concept, perspective, property_name) "
-                        "VALUES (?, ?, ?, ?)",
-                        (prop_id_str, concept, persp_str, prop_name),
-                    )
-        elif kind == FactKind.PROPERTY_WORLD or isinstance(record, PropertyWorldFact):
-            prop_id = getattr(record, "property_id", None)
-            if prop_id and hasattr(record, "evidence_id"):
-                self._conn.execute(
-                    "INSERT INTO pending_pw_refs(evidence_id, property_id) VALUES (?, ?)",
-                    (str(record.evidence_id), str(prop_id)),
-                )
-
-        self._pending_ops += 1
-        self._commit_if_needed()
-
-    def finalize_validation(self) -> None:
-        """Execute bounded SQL LEFT JOIN cross-reference checks across streamed edges/properties."""
-        if self._closed:
-            raise RuntimeError("StreamingRecordValidator is closed")
-        self._commit_if_needed(force=True)
-
-        checks: Tuple[Tuple[str, str], ...] = (
-            (
-                "SELECT p.edge_id FROM pending_op_sigs p "
-                "LEFT JOIN op_edges e ON p.edge_id = e.edge_id "
-                "WHERE e.edge_id IS NULL LIMIT 20",
-                "operation signature references missing edge",
-            ),
-            (
-                "SELECT p.edge_id FROM pending_pred_sigs p "
-                "LEFT JOIN pred_edges e ON p.edge_id = e.edge_id "
-                "WHERE e.edge_id IS NULL LIMIT 20",
-                "predicate signature references missing edge",
-            ),
-            (
-                "SELECT p.property_id FROM pending_pw_refs p "
-                "LEFT JOIN prop_decls d ON p.property_id = d.property_id "
-                "WHERE d.property_id IS NULL LIMIT 20",
-                "property world references missing property",
-            ),
-        )
-
-        errors: List[str] = []
-        for sql, message in checks:
-            cur = self._conn.execute(sql)
-            try:
-                rows = cur.fetchmany(20)
-            finally:
-                cur.close()
-            for (missing_id,) in rows:
-                errors.append(f"{message}: {missing_id}")
-
-        if errors:
-            raise ContractValidationError("; ".join(errors))
-
-    def close(self) -> None:
-        """Flush any open transaction, close SQLite connection, and remove temp storage."""
-        if self._closed:
-            return
-        try:
-            self._commit_if_needed(force=True)
-        except sqlite3.Error:
-            if self._in_tx:
-                try:
-                    self._conn.execute("ROLLBACK")
-                except sqlite3.Error:
-                    pass
-                self._in_tx = False
-        finally:
-            self._closed = True
-            self._finalizer()
-
-    def __enter__(self) -> "StreamingRecordValidator":
-        return self
-
-    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        self.close()
 
 
 @dataclass
@@ -399,6 +161,8 @@ class IngestionSummary:
     generation: str = ""
     generation_dir: Optional[Path] = None
     current_dir: Optional[Path] = None
+    quality_report_path: Optional[Path] = None
+    quality_summary: Dict[str, Any] = field(default_factory=dict)
 
 
 class MultiSourceOrchestrator:
@@ -519,7 +283,53 @@ class MultiSourceOrchestrator:
                     f"SHA-256 mismatch for {filename} in generation {generation}"
                 )
 
+            if filename == "quality_report.json":
+                try:
+                    qr_payload = json.loads(file_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as err:
+                    raise ContractValidationError(
+                        f"Corrupt quality_report.json in generation {generation}: {err}"
+                    ) from err
+                if (
+                    not isinstance(qr_payload, dict)
+                    or qr_payload.get("report_version") != QUALITY_REPORT_VERSION
+                    or not isinstance(qr_payload.get("validation"), dict)
+                    or qr_payload["validation"].get("status") != "PASSED"
+                ):
+                    raise ContractValidationError(
+                        f"Invalid quality_report.json in generation {generation}"
+                    )
+
         return manifest
+
+    def audit_snapshot(
+        self,
+        snapshot_dir: Union[str, Path],
+        *,
+        sources: Optional[List[Union[KnowledgeSource, str]]] = None,
+        download: bool = False,
+        force_refresh: bool = False,
+        strict: bool = True,
+        expected_artifacts: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Audit a published snapshot against contract invariants and active source artifacts."""
+        resolved_expected = dict(expected_artifacts) if expected_artifacts is not None else {}
+        if expected_artifacts is None:
+            for adapter in self._filter_adapters(sources):
+                src_key = self._resolve_source_token(adapter)
+                if hasattr(adapter, "fetch_artifact") and callable(getattr(adapter, "fetch_artifact")):
+                    try:
+                        resolved_expected[src_key] = adapter.fetch_artifact(
+                            download=download,
+                            force_refresh=force_refresh,
+                        )
+                    except NotImplementedError:
+                        continue
+        return audit_snapshot_dir(
+            snapshot_dir,
+            expected_artifacts=resolved_expected or None,
+            strict=strict,
+        )
 
     @staticmethod
     def switch_generation(
@@ -647,7 +457,8 @@ class MultiSourceOrchestrator:
         total_jsonl = 0
         total_facts_streamed = 0
         source_summaries: Dict[str, Dict[str, Any]] = {}
-        validator = StreamingRecordValidator(db_path=db_path)
+        source_lineage: Dict[str, Dict[str, Any]] = {}
+        validator = StreamingRecordValidator(db_path=db_path, strict_unique=False)
 
         try:
             for adapter in active_adapters:
@@ -693,12 +504,13 @@ class MultiSourceOrchestrator:
                 )
                 if supports_canonical_stream:
                     for fact in adapter.stream_facts(limit=limit_per_source):
-                        validator.validate_record(fact)
-
                         src_raw += 1
+                        total_raw += 1
+                        if not validator.validate_record(fact, expected_source=src_key):
+                            continue
+
                         src_norm += 1
                         src_facts_count += 1
-                        total_raw += 1
                         total_normalized += 1
                         total_facts_streamed += 1
 
@@ -758,7 +570,8 @@ class MultiSourceOrchestrator:
                                 register_record(norm)
 
                         for fact in casl_transform(norm):
-                            validator.validate_record(fact)
+                            if not validator.validate_record(fact, expected_source=src_key):
+                                continue
                             src_facts_count += 1
                             total_facts_streamed += 1
                             if jsonl_sink is not None and jsonl_sink.write_fact(fact):
@@ -771,7 +584,8 @@ class MultiSourceOrchestrator:
                                 s.write_fact(fact)
 
                         for fact in property_world_transform(norm):
-                            validator.validate_record(fact)
+                            if not validator.validate_record(fact, expected_source=src_key):
+                                continue
                             src_facts_count += 1
                             total_facts_streamed += 1
                             if jsonl_sink is not None and jsonl_sink.write_fact(fact):
@@ -793,6 +607,20 @@ class MultiSourceOrchestrator:
                     if last_art is not None and hasattr(last_art, "to_dict")
                     else None
                 )
+                prov_type = (
+                    last_art.provenance_type.value
+                    if last_art is not None and hasattr(last_art.provenance_type, "value")
+                    else ("fixture" if last_art is None else str(last_art.provenance_type))
+                )
+                source_lineage[src_key] = {
+                    "source_name": src_key,
+                    "version": version,
+                    "license": license_str,
+                    "uri": uri,
+                    "provenance_type": prov_type,
+                    "sha256_checksum": last_art.sha256_checksum if last_art is not None else "",
+                    "byte_size": int(last_art.byte_size) if last_art is not None else 0,
+                }
 
                 source_summaries[src_key] = {
                     "source_name": src_key,
@@ -800,7 +628,11 @@ class MultiSourceOrchestrator:
                     "license": license_str,
                     "uri": uri,
                     "artifact": art_dict,
-                    "facts_emitted": src_facts_count if src_facts_count else src_raw,
+                    "facts_emitted": (
+                        src_facts_count
+                        if supports_canonical_stream
+                        else (src_facts_count if src_facts_count else src_raw)
+                    ),
                     "casl_facts": src_casl,
                     "property_world_facts": src_pw,
                     "jsonl_facts": src_jsonl,
@@ -824,6 +656,8 @@ class MultiSourceOrchestrator:
                 payload_jsonl_path.touch()
 
             validator.finalize_validation()
+            quality_report = validator.build_quality_report(source_lineage=source_lineage)
+            quality_summary = dict(quality_report["summary"])
             validator.close()
 
             if dry_run:
@@ -839,11 +673,24 @@ class MultiSourceOrchestrator:
                     generation=gen_id,
                     generation_dir=None,
                     current_dir=None,
+                    quality_report_path=None,
+                    quality_summary=quality_summary,
                 )
 
             self._create_intra_generation_aliases(payload_dir, output_format)
 
-            for real_path in (payload_jsonl_path, payload_casl_path, payload_pw_path):
+            payload_quality_path = payload_dir / "quality_report.json"
+            payload_quality_path.write_text(
+                json.dumps(quality_report, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+
+            for real_path in (
+                payload_jsonl_path,
+                payload_casl_path,
+                payload_pw_path,
+                payload_quality_path,
+            ):
                 if real_path.exists() and not real_path.is_symlink():
                     _fsync_file(real_path)
 
@@ -862,6 +709,7 @@ class MultiSourceOrchestrator:
                         "PropertyWorldKB.metta",
                     ]
                 )
+            candidates.append("quality_report.json")
 
             output_files_meta: List[Dict[str, Any]] = []
             published_output_paths: List[Path] = []
@@ -894,6 +742,7 @@ class MultiSourceOrchestrator:
                     "total_jsonl_facts": total_jsonl,
                     "sources_count": len(active_adapters),
                 },
+                "quality_summary": quality_summary,
                 "sources": source_summaries,
                 "output_files": output_files_meta,
             }
@@ -920,6 +769,7 @@ class MultiSourceOrchestrator:
                 raise
 
             final_manifest_path = final_gen_dir / "run_manifest.json"
+            final_quality_path = final_gen_dir / "quality_report.json"
 
         finally:
             for sink in (jsonl_sink, casl_sink, pw_sink):
@@ -943,4 +793,6 @@ class MultiSourceOrchestrator:
             generation=gen_id,
             generation_dir=final_gen_dir,
             current_dir=current_link,
+            quality_report_path=final_quality_path,
+            quality_summary=quality_summary,
         )

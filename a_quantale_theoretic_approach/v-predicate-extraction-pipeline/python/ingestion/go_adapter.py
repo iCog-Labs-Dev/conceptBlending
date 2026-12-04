@@ -228,8 +228,17 @@ class GeneOntologyAdapter(BaseSourceAdapter):
 
     def stream_facts(self, limit: Optional[int] = None) -> Iterator[FactRecord]:
         """Stream canonical typed V-predicate fact records under v-predicate/1 in bounded memory."""
-        resolved_path = self.fetch(download=False)
-        version = self._get_file_version(resolved_path)
+        artifact = (
+            self.last_artifact
+            if self.last_artifact is not None
+            else self.fetch_artifact(download=False)
+        )
+        resolved_path = artifact.local_path
+        version = (
+            artifact.source_version
+            if artifact.source_version and artifact.source_version != "unknown"
+            else self._get_file_version(resolved_path)
+        )
         emitted = 0
 
         for term in self.parse_obo(resolved_path):
