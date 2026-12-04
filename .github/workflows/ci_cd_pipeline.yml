@@ -123,6 +123,7 @@ jobs:
           a_quantale_theoretic_approach/tests/test_hom_extraction_prototype.py \
           a_quantale_theoretic_approach/tests/test_hom_extraction_serialization.py \
           a_quantale_theoretic_approach/tests/test_hom_evidence_extraction.py \
+          a_quantale_theoretic_approach/tests/test_hom_category_construction.py \
           a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_v_predicate_contract.py \
           a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_conceptnet_adapter.py \
           a_quantale_theoretic_approach/v-predicate-extraction-pipeline/tests/python/test_ingestion_models.py \

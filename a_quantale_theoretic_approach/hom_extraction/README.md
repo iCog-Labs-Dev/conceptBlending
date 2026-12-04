@@ -17,23 +17,31 @@ category model.
 
 ## Current issue boundary
 
-Issue #122 establishes:
+Issue #122 establishes the source-neutral property, evidence, trace, request,
+result, JSON, and MeTTa contracts. Issue #123 adds automatic,
+perspective-aware input preparation. Properties are derived from
+`has_scoped_property`, the logic universe and property support are derived from
+`scoped_property_holds_in`, and binary `has_predicate` records are normalized
+only when they connect two selected properties. Duplicate logical evidence is
+joined without discarding provenance. Missing world support and unsupported
+relation endpoints produce explicit incomplete or blocked results.
 
-1. versioned request, property, evidence, trace, and result contracts;
-2. explicit complete, incomplete, and blocked outcomes;
-3. quantale-unit identity Hom-values;
-4. direct-evidence aggregation with quantale join;
-5. composed Hom-values with quantale tensor;
-6. canonical enriched identity and composition validation;
-7. bounded evidence-path provenance; and
-8. deterministic JSON and PeTTa-compatible MeTTa output.
+Issue #124 constructs the enriched categories. It provides:
 
-Issue #123 adds automatic, perspective-aware input preparation. Properties are
-derived from `has_scoped_property`, the logic universe and property support are
-derived from `scoped_property_holds_in`, and binary `has_predicate` records are
-normalized only when they connect two selected properties. Duplicate logical
-evidence is joined without discarding provenance. Missing world support and
-unsupported relation endpoints produce explicit incomplete or blocked results.
+1. direct-evidence aggregation with quantale join;
+2. quantale-unit identity Hom-values;
+3. composed Hom-values with quantale tensor;
+4. deterministic, bounded, path-specific provenance traces;
+5. normalization of input, generic, and blend spaces onto one world universe;
+6. canonical enriched identity and composition validation; and
+7. the versioned `hom-category-family/v1` JSON and corresponding MeTTa artifact.
+
+`PerspectiveHomConstructor` accepts one `HomConstructionInput` per space. It
+rebases every property and relation value onto the union universe before using
+`HomBuilder`, so the resulting categories are immediately compatible with the
+enriched mappings built by issue #125. `EnrichedCategoryFamily` keeps input,
+generic, and candidate-blend roles explicit and can validate the normal
+two-input/generic/blend construction shape.
 
 Storage is isolated behind `EvidenceProvider`. The package includes adapters
 for the canonical JSONL publication, typed V-predicate MeTTa documents, and the
@@ -82,8 +90,9 @@ fail gracefully while callers migrate to the corrected terminology.
 
 ## Artifact semantics
 
-JSON artifacts use `hom-extraction-result/v1` and preserve typed worlds,
-property provenance, Hom traces, status, diagnostics, and source fingerprint.
+Single-space JSON artifacts use `hom-extraction-result/v1`; construction-level
+artifacts use `hom-category-family/v1`. Both preserve typed worlds, property
+provenance, Hom traces, status, diagnostics, and source fingerprints.
 MeTTa output embeds the standard form consumed by the enriched-category layer:
 
 ```metta

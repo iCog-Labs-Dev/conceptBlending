@@ -25,11 +25,13 @@ from .contracts import (
     RelationshipEvidence,
     SpaceKind,
 )
+from .construction import EnrichedCategoryFamily
 
 
 RESULT_SCHEMA = "hom-extraction-result/v1"
 REQUEST_SCHEMA = "hom-extraction-request/v1"
 EVIDENCE_SCHEMA = "hom-relationship-evidence/v1"
+FAMILY_SCHEMA = "hom-category-family/v1"
 
 
 def _world_to_dict(world: WorldAtom) -> dict[str, Any]:
@@ -242,6 +244,47 @@ def read_result_json(path: str | Path) -> HomExtractionResult:
     return result_from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
+def family_to_dict(family: EnrichedCategoryFamily) -> dict[str, Any]:
+    return {
+        "schema": FAMILY_SCHEMA,
+        "perspective": family.perspective,
+        "universe": [_world_to_dict(world) for world in family.universe],
+        "status": family.status.value,
+        "results": [result_to_dict(family.results[name]) for name in sorted(family.results)],
+    }
+
+
+def family_from_dict(value: Mapping[str, Any]) -> EnrichedCategoryFamily:
+    if value.get("schema") != FAMILY_SCHEMA:
+        raise ValueError("Unsupported enriched category family schema.")
+    universe = tuple(_world_from_dict(item) for item in value["universe"])
+    results: dict[str, HomExtractionResult] = {}
+    for encoded in value["results"]:
+        result = result_from_dict(encoded)
+        name = result.request.space_name
+        if name in results:
+            raise ValueError(f"Duplicate family space result: {name}")
+        results[name] = result
+    family = EnrichedCategoryFamily(str(value["perspective"]), universe, results)
+    declared_status = ExtractionStatus(value["status"])
+    if declared_status is not family.status:
+        raise ValueError("Family status does not match its member results.")
+    return family
+
+
+def write_family_json(family: EnrichedCategoryFamily, path: str | Path) -> None:
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(
+        json.dumps(family_to_dict(family), indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+def read_family_json(path: str | Path) -> EnrichedCategoryFamily:
+    return family_from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
 def _q_to_metta(value: ProductQuantale) -> str:
     worlds = " ".join(
         world.to_metta_atom() for world in sorted(value.logic.value, key=lambda item: item.sort_key())
@@ -277,4 +320,19 @@ def result_to_metta(result: HomExtractionResult) -> str:
     return (
         f"(HomExtractionResult {result.status.value} {category} "
         f"(Diagnostics ({diagnostics})) (SourceFingerprint {fingerprint}))"
+    )
+
+
+def family_to_metta(family: EnrichedCategoryFamily) -> str:
+    worlds = " ".join(
+        world.to_metta_atom()
+        for world in sorted(family.universe, key=lambda item: item.sort_key())
+    )
+    results = " ".join(
+        f"(SpaceResult {metta_atom(name)} {result_to_metta(family.results[name])})"
+        for name in sorted(family.results)
+    )
+    return (
+        f"(EnrichedCategoryFamily {metta_atom(family.perspective)} "
+        f"{family.status.value} (Universe ({worlds})) ({results}))"
     )

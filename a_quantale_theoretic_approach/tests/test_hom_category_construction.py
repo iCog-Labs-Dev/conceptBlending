@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from a_quantale_theoretic_approach.core_representation.product_quantale import (
@@ -16,6 +18,11 @@ from a_quantale_theoretic_approach.hom_extraction import (
     PropertyObject,
     RelationshipEvidence,
     SpaceKind,
+    family_from_dict,
+    family_to_dict,
+    family_to_metta,
+    read_family_json,
+    write_family_json,
 )
 
 
@@ -182,3 +189,23 @@ def test_enriched_validation_rejects_invalid_identity_and_composition():
             homs,
             universe=request.universe,
         )
+
+
+def test_family_artifact_round_trips_deterministically_to_json_and_metta(tmp_path):
+    family = PerspectiveHomConstructor().build(full_construction())
+    path = tmp_path / "category-family.json"
+    write_family_json(family, path)
+    first = path.read_text(encoding="utf-8")
+    loaded = read_family_json(path)
+    write_family_json(loaded, path)
+
+    assert path.read_text(encoding="utf-8") == first
+    assert family_to_dict(loaded) == family_to_dict(family)
+    assert json.loads(first)["schema"] == "hom-category-family/v1"
+    assert family_from_dict(json.loads(first)).status is ExtractionStatus.COMPLETE
+
+    metta = family_to_metta(family)
+    assert metta.startswith(
+        "(EnrichedCategoryFamily functional_use complete (Universe ("
+    )
+    assert "(SpaceResult InputA (HomExtractionResult complete (VCategory InputA" in metta
