@@ -110,6 +110,14 @@
       $source-a $source-b $coherence $optimality
       (hs-refresh-peircean-evidence $memory $peircean)))
 
+;; Aggregate-backed scoring reads current counts directly. Preserve this evidence
+;; when carrying a context forward; legacy reinforcement does not update it.
+(= (hs-refresh-peircean-evidence $memory
+      (PerspectivePeirceanEvaluationEvidence
+         $alpha (HabitAtomspace $aggregates) (Perspective $perspective) $break-evidence))
+   (PerspectivePeirceanEvaluationEvidence
+      $alpha (HabitAtomspace $aggregates) (Perspective $perspective) $break-evidence))
+
 ;; --------------------------------------------------------------------------
 ;; Explicit durable persistence (never invoked by the pure search loop)
 ;; --------------------------------------------------------------------------
