@@ -129,3 +129,48 @@ def test_builder_joins_multiple_direct_evidence_and_bounds_traces():
     assert result.category.hom(objects["feathered"], objects["warm_blooded"]) == q(0.9)
     assert len(result.traces[(objects["feathered"], objects["warm_blooded"])]) == 1
     assert result.source_fingerprint
+
+
+def test_composed_traces_are_individual_paths_and_order_independent():
+    request = extraction_request()
+    evidence = list(normalized(request))
+    second_first_edge = type(evidence[0])(
+        evidence_id="stronger-first-edge",
+        relation=evidence[0].relation,
+        source=evidence[0].source,
+        target=evidence[0].target,
+        perspective=evidence[0].perspective,
+        value=q(0.9),
+        provenance=("second-source",),
+        origin=evidence[0].origin,
+    )
+    evidence.append(second_first_edge)
+
+    forward = HomBuilder().build(request, evidence)
+    reverse = HomBuilder().build(request, reversed(evidence))
+    objects = by_name(request)
+    key = (objects["feathered"], objects["mobile"])
+
+    assert forward.category is not None
+    assert reverse.category is not None
+    assert forward.category.hom(*key) == q(0.45)
+    assert forward.category.hom(*key) == reverse.category.hom(*key)
+    assert forward.traces[key] == reverse.traces[key]
+    # The strongest path is 0.9 tensor 0.5.  It must not claim the joined
+    # closure value unless that value was produced by this actual path.
+    assert forward.traces[key][0].value == q(0.45)
+    assert forward.traces[key][0].evidence_ids == (
+        "stronger-first-edge",
+        evidence[1].evidence_id,
+    )
+
+
+def test_composed_provenance_paths_are_simple_and_configurably_bounded():
+    request = extraction_request()
+    evidence = normalized(request)
+    objects = by_name(request)
+    result = HomBuilder(max_path_length=1).build(request, evidence)
+
+    assert result.category is not None
+    assert result.category.hom(objects["feathered"], objects["mobile"]) == q(0.375)
+    assert (objects["feathered"], objects["mobile"]) not in result.traces

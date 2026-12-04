@@ -141,10 +141,18 @@ def normalize_raw_evidence(
 
 
 class HomBuilder:
-    def __init__(self, *, max_traces_per_hom: int = 8) -> None:
+    def __init__(
+        self,
+        *,
+        max_traces_per_hom: int = 8,
+        max_path_length: int | None = None,
+    ) -> None:
         if max_traces_per_hom < 1:
             raise ValueError("max_traces_per_hom must be positive.")
+        if max_path_length is not None and max_path_length < 1:
+            raise ValueError("max_path_length must be positive when supplied.")
         self.max_traces_per_hom = max_traces_per_hom
+        self.max_path_length = max_path_length
 
     def build(
         self,
@@ -153,7 +161,7 @@ class HomBuilder:
     ) -> HomExtractionResult:
         if not isinstance(request, HomExtractionRequest):
             raise TypeError("HomBuilder.build requires a HomExtractionRequest.")
-        evidence = tuple(evidence)
+        evidence = tuple(sorted(evidence, key=self._evidence_sort_key))
         object_set = request.property_set
         canonical_objects = {item.key: item for item in request.properties}
         for item in evidence:
@@ -213,16 +221,22 @@ class HomBuilder:
                     candidate = homs[(source, middle)] * homs[(middle, target)]
                     current = homs[(source, target)]
                     joined = current + candidate
-                    if joined == current:
-                        continue
-                    homs[(source, target)] = joined
-                    composed = self._compose_best_trace(
-                        traces[(source, middle)],
-                        traces[(middle, target)],
-                        candidate,
-                    )
-                    if composed is not None:
-                        self._append_trace(traces[(source, target)], composed)
+                    if joined != current:
+                        homs[(source, target)] = joined
+
+                    # A Hom-value is the join of every contributing path, but one
+                    # provenance trace must describe one actual path.  Never label
+                    # the aggregate ``candidate`` as though it came from a single
+                    # evidence chain.
+                    for left_trace in tuple(traces[(source, middle)]):
+                        for right_trace in tuple(traces[(middle, target)]):
+                            composed = self._compose_trace(
+                                left_trace,
+                                right_trace,
+                                max_path_length=self._effective_path_length(request),
+                            )
+                            if composed is not None:
+                                self._append_trace(traces[(source, target)], composed)
 
         non_bottom = {
             key: value
@@ -270,20 +284,25 @@ class HomBuilder:
                 -item.value.tv.value,
                 len(item.nodes),
                 tuple(node.key for node in item.nodes),
+                item.relations,
+                item.evidence_ids,
+                tuple(
+                    world.sort_key()
+                    for world in sorted(
+                        item.value.logic.value, key=lambda value: value.sort_key()
+                    )
+                ),
             )
         )
         del traces[self.max_traces_per_hom :]
 
     @staticmethod
-    def _compose_best_trace(
-        left: list[HomTrace],
-        right: list[HomTrace],
-        value: ProductQuantale,
+    def _compose_trace(
+        left_trace: HomTrace,
+        right_trace: HomTrace,
+        *,
+        max_path_length: int,
     ) -> HomTrace | None:
-        if not left or not right:
-            return None
-        left_trace = left[0]
-        right_trace = right[0]
         if left_trace.nodes[-1] != right_trace.nodes[0]:
             return None
         nodes = left_trace.nodes + right_trace.nodes[1:]
@@ -295,11 +314,44 @@ class HomBuilder:
         evidence_ids = left_trace.evidence_ids + right_trace.evidence_ids
         if not relations:
             return None
+        if len(relations) > max_path_length:
+            return None
+        # Cycles cannot improve a ProductQuantale path: tensor is intersection
+        # and multiplication.  Excluding repeated nodes keeps provenance paths
+        # finite without changing the closure value.
+        if len(set(nodes)) != len(nodes):
+            return None
         return HomTrace(
             nodes=nodes,
             relations=relations,
             evidence_ids=evidence_ids,
-            value=value,
+            value=left_trace.value * right_trace.value,
+        )
+
+    def _effective_path_length(self, request: HomExtractionRequest) -> int:
+        simple_path_bound = max(1, len(request.properties) - 1)
+        if self.max_path_length is None:
+            return simple_path_bound
+        return min(self.max_path_length, simple_path_bound)
+
+    @staticmethod
+    def _evidence_sort_key(item: RelationshipEvidence) -> tuple[object, ...]:
+        return (
+            item.source.key,
+            item.target.key,
+            item.relation,
+            item.evidence_id,
+            item.perspective,
+            item.evaluation_perspective or "",
+            item.origin.value,
+            item.provenance,
+            item.value.tv.value,
+            tuple(
+                world.sort_key()
+                for world in sorted(
+                    item.value.logic.value, key=lambda value: value.sort_key()
+                )
+            ),
         )
 
     @staticmethod
