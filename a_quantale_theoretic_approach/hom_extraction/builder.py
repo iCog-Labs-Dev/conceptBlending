@@ -363,6 +363,15 @@ class HomBuilder:
             f"request|{request.space_name}|{request.concept_name}|"
             f"{request.perspective}|{request.space_kind.value}"
         ]
+        lines.append(
+            "universe|"
+            + ",".join(
+                world.label
+                for world in sorted(
+                    request.universe, key=lambda value: value.sort_key()
+                )
+            )
+        )
         lines.extend(
             f"property|{'|'.join(item.key)}|{item.support.tv.value}|"
             f"{','.join(sorted(world.label for world in item.support.logic.value))}"

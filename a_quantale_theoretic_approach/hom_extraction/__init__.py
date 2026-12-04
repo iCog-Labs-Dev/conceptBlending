@@ -18,6 +18,11 @@ from .contracts import (
     RelationshipEvidence,
     SpaceKind,
 )
+from .construction import (
+    EnrichedCategoryFamily,
+    HomConstructionInput,
+    PerspectiveHomConstructor,
+)
 from .evidence import (
     EvidenceProvider,
     EvidenceTruth,
@@ -61,14 +66,17 @@ __all__ = [
     "EvidenceOrigin",
     "EvidenceProvider",
     "EvidenceTruth",
+    "EnrichedCategoryFamily",
     "EvidenceExtractionResult",
     "ExtractionDiagnostic",
     "ExtractionStatus",
     "HomBuilder",
+    "HomConstructionInput",
     "HomExtractionRequest",
     "HomExtractionResult",
     "HomTrace",
     "PerspectivePolicy",
+    "PerspectiveHomConstructor",
     "PerspectiveEvidenceExtractor",
     "PathMapEvidenceProvider",
     "PropertyObject",
