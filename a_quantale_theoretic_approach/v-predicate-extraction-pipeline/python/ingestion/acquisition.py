@@ -165,8 +165,8 @@ class SourceAcquisitionEngine:
             elif expected_sidecar_sha:
                 cache_is_valid = cached_sha == expected_sidecar_sha
             else:
-                # No expected checksum provided and no sidecar checksum: existing file treated as valid cache
-                cache_is_valid = True
+                # Unverified cache file without expected_sha256 or sidecar digest cannot be trusted
+                cache_is_valid = False
 
         # Cache Hit Path:
         # If cache is valid and not force_refresh:
