@@ -393,6 +393,63 @@ class TestWordNetAdapter(unittest.TestCase):
             new_marker = cache_path / f".extracted_wordnet_{artifact.sha256_checksum[:16]}"
             self.assertTrue(new_marker.exists())
 
+    def test_synset_relation_sorting_determinism(self) -> None:
+        """Unsorted NLTK hypernyms/meronyms/hyponyms must emit deterministic sorted output."""
+
+        class _FakeLemma:
+            def __init__(self, label: str) -> None:
+                self._label = label
+
+            def name(self) -> str:
+                return self._label
+
+        class _FakeSynset:
+            def __init__(self, syn_name: str, lemma_name: str) -> None:
+                self._syn_name = syn_name
+                self._lemma_name = lemma_name
+
+            def name(self) -> str:
+                return self._syn_name
+
+            def lemmas(self):
+                return [_FakeLemma(self._lemma_name)]
+
+            def hypernyms(self):
+                return []
+
+            def part_meronyms(self):
+                return []
+
+            def hyponyms(self):
+                return []
+
+            def definition(self) -> str:
+                return "computing device performing arithmetic operations"
+
+        class _RootSynset(_FakeSynset):
+            def __init__(self, order_reverse: bool) -> None:
+                super().__init__("computer.n.01", "computer")
+                self._rev = order_reverse
+                self._hyp = [_FakeSynset(f"z{i}.n.01", f"hyper_{i}") for i in range(7)]
+                self._mer = [_FakeSynset(f"m{i}.n.01", f"part_{i}") for i in range(7)]
+                self._hyps = [_FakeSynset(f"h{i}.n.01", f"child_{i}") for i in range(7)]
+
+            def hypernyms(self):
+                return list(reversed(self._hyp)) if self._rev else list(self._hyp)
+
+            def part_meronyms(self):
+                return list(reversed(self._mer)) if self._rev else list(self._mer)
+
+            def hyponyms(self):
+                return list(reversed(self._hyps)) if self._rev else list(self._hyps)
+
+        adapter = WordNetAdapter(use_nltk=False)
+        facts_fwd = list(adapter._emit_synset_facts(_RootSynset(False), adapter.source_uri))
+        facts_rev = list(adapter._emit_synset_facts(_RootSynset(True), adapter.source_uri))
+        self.assertGreater(len(facts_fwd), 10)
+        self.assertEqual([f.evidence_id for f in facts_fwd], [f.evidence_id for f in facts_rev])
+        self.assertEqual([f.to_metta() for f in facts_fwd], [f.to_metta() for f in facts_rev])
+
 
 if __name__ == "__main__":
     unittest.main()

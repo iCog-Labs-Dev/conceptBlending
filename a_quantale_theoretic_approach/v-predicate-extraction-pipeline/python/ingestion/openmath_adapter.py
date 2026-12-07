@@ -111,6 +111,8 @@ class OpenMathAdapter(BaseSourceAdapter):
         self,
         ocd_path: Optional[Path] = None,
         cache_dir: Optional[Path] = None,
+        source_uri: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
     ) -> None:
         self._formula_cache: Dict[str, str] = {}
         if ocd_path is not None:
@@ -126,7 +128,8 @@ class OpenMathAdapter(BaseSourceAdapter):
         self.version = "2.0"
         self.source_version = "2.0"
         self.license = "OpenMath-2.0"
-        self.source_uri = "https://www.openmath.org/cd/group1.ocd"
+        self.source_uri = source_uri or "https://www.openmath.org/cd/group1.ocd"
+        self.expected_sha256 = expected_sha256
         self.transformation = "openmath_adapter_v1"
 
     @property
@@ -158,10 +161,13 @@ class OpenMathAdapter(BaseSourceAdapter):
             download=download,
             force_refresh=force_refresh,
             fixture_path=self.ocd_path,
+            expected_sha256=self.expected_sha256,
             version=self.source_version,
             license_str=self.license,
         )
         self.last_artifact = artifact
+        self.version = artifact.source_version
+        self.source_version = artifact.source_version
         return artifact
 
     def fetch(self, download: bool = False, cache_dir: Optional[Path] = None) -> Path:
@@ -170,6 +176,8 @@ class OpenMathAdapter(BaseSourceAdapter):
 
     def stream_facts(self, limit: Optional[int] = None) -> Iterator[FactRecord]:
         """Stream canonical typed V-predicate fact records under v-predicate/1."""
+        if limit is not None and limit <= 0:
+            return
         artifact = (
             self.last_artifact
             if self.last_artifact is not None

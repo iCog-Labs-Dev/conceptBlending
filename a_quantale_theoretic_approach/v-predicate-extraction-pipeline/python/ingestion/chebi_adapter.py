@@ -42,6 +42,8 @@ class ChebiAdapter(BaseSourceAdapter):
         self,
         obo_path: Optional[Path] = None,
         cache_dir: Optional[Path] = None,
+        source_uri: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
     ) -> None:
         if obo_path is not None:
             self.obo_path = Path(obo_path).resolve()
@@ -55,7 +57,8 @@ class ChebiAdapter(BaseSourceAdapter):
 
         self.source_name = "chebi"
         self.license = "CC-BY-4.0"
-        self.source_uri = "https://ftp.ebi.ac.uk/pub/databases/chebi/ontology/chebi_lite.obo"
+        self.source_uri = source_uri or "https://ftp.ebi.ac.uk/pub/databases/chebi/ontology/chebi_lite.obo"
+        self.expected_sha256 = expected_sha256
         self.transformation = "chebi_adapter_v1"
         self.version = self._get_file_version(self.obo_path)
 
@@ -114,6 +117,7 @@ class ChebiAdapter(BaseSourceAdapter):
             download=download,
             force_refresh=force_refresh,
             fixture_path=self.obo_path,
+            expected_sha256=self.expected_sha256,
             version=self.version,
             license_str=self.license,
             version_extractor=self._get_file_version,
@@ -225,6 +229,8 @@ class ChebiAdapter(BaseSourceAdapter):
 
     def stream_facts(self, limit: Optional[int] = None) -> Iterator[FactRecord]:
         """Stream canonical typed V-predicate fact records under v-predicate/1 in bounded memory."""
+        if limit is not None and limit <= 0:
+            return
         artifact = (
             self.last_artifact
             if self.last_artifact is not None
@@ -243,13 +249,16 @@ class ChebiAdapter(BaseSourceAdapter):
             if not concept or concept == "c_empty":
                 continue
             term_id = term["id"]
+            term_tok = safe_metta_symbol(term_id).lower()
 
             # 1. is_a -> SortFact (taxonomic_kind)
             for parent_id, parent_name in term.get("is_a_details", []):
                 parent_sym = safe_metta_symbol(parent_name).lower()
                 if not parent_sym or parent_sym == "c_empty":
                     continue
-                edge_id = stable_evidence_id("sort", "chebi", concept, parent_sym)
+                edge_id = stable_evidence_id(
+                    "sort", "chebi", term_id, parent_id, concept, parent_sym
+                )
                 prov = Provenance(
                     source="chebi",
                     source_record_id=f"{term_id}_is_a_{parent_id}",
@@ -291,7 +300,9 @@ class ChebiAdapter(BaseSourceAdapter):
                 if rel_type == "has_part":
                     persp = Perspective.STRUCTURAL_COMPOSITION
                     predicate_expr = f"(has_part {concept} {target_sym})"
-                    edge_id = stable_evidence_id("predicate", "chebi", concept, "has_part", target_sym)
+                    edge_id = stable_evidence_id(
+                        "predicate", "chebi", term_id, target_id, concept, "has_part", target_sym
+                    )
                     yield PredicateFact(
                         evidence_id=edge_id,
                         edge_id=edge_id,
@@ -304,7 +315,9 @@ class ChebiAdapter(BaseSourceAdapter):
                 elif rel_type == "has_role":
                     persp = Perspective.FUNCTIONAL_USE
                     predicate_expr = f"(has_role {concept} {target_sym})"
-                    edge_id = stable_evidence_id("predicate", "chebi", concept, "has_role", target_sym)
+                    edge_id = stable_evidence_id(
+                        "predicate", "chebi", term_id, target_id, concept, "has_role", target_sym
+                    )
                     yield PredicateFact(
                         evidence_id=edge_id,
                         edge_id=edge_id,
@@ -318,7 +331,9 @@ class ChebiAdapter(BaseSourceAdapter):
                     persp = Perspective.STATE_LIFECYCLE
                     rel_sym = safe_metta_symbol(rel_type).lower()
                     predicate_expr = f"({rel_sym} {concept} {target_sym})"
-                    edge_id = stable_evidence_id("predicate", "chebi", concept, rel_sym, target_sym)
+                    edge_id = stable_evidence_id(
+                        "predicate", "chebi", term_id, target_id, concept, rel_sym, target_sym
+                    )
                     yield PredicateFact(
                         evidence_id=edge_id,
                         edge_id=edge_id,
@@ -332,7 +347,9 @@ class ChebiAdapter(BaseSourceAdapter):
                     persp = Perspective.DESCRIPTIVE_PROPERTY
                     rel_sym = safe_metta_symbol(rel_type).lower()
                     predicate_expr = f"({rel_sym} {concept} {target_sym})"
-                    edge_id = stable_evidence_id("predicate", "chebi", concept, rel_sym, target_sym)
+                    edge_id = stable_evidence_id(
+                        "predicate", "chebi", term_id, target_id, concept, rel_sym, target_sym
+                    )
                     yield PredicateFact(
                         evidence_id=edge_id,
                         edge_id=edge_id,
@@ -348,8 +365,8 @@ class ChebiAdapter(BaseSourceAdapter):
                     return
 
             # 3. Possible Worlds for chemical states / solvation environments
-            prop_id = f"prop_{concept}_chemical_state"
-            p_edge = stable_evidence_id("property", "chebi", concept, prop_id)
+            prop_id = f"prop_{concept}_{term_tok}_chemical_state"
+            p_edge = stable_evidence_id("property", "chebi", term_id, concept, prop_id)
             prov_prop = Provenance(
                 source="chebi",
                 source_record_id=f"{term_id}_state",

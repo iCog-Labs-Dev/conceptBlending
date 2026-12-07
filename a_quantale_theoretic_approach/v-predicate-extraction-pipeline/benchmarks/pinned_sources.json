@@ -1,0 +1,60 @@
+{
+  "schema_version": "pinned-sources/1",
+  "sources": {
+    "wordnet": {
+      "source_uri": "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/wordnet.zip",
+      "version": "3.0",
+      "license": "WordNet-3.0",
+      "rolling_release": false,
+      "production_sha256": "cbda5ea6eef7f36a97a43d4a75f85e07fccbb4f23657d27b4ccbc93e2646ab59",
+      "fixture_path": "a_quantale_theoretic_approach/v-predicate-extraction-pipeline/fixtures/wordnet_sub.json",
+      "fixture_byte_size": 1302,
+      "fixture_sha256": "8061bde953b3f189bdac2c09c29754ed546f90bb984d4c14cf47425af4c1a30c",
+      "notes": "Immutable NLTK WordNet 3.0 corpus zip pinned by SHA-256; full_traversal=True traverses all noun synsets."
+    },
+    "gene_ontology": {
+      "source_uri": "http://current.geneontology.org/ontology/go.obo",
+      "version": "rolling-obo-data-version",
+      "license": "CC-BY-4.0",
+      "rolling_release": true,
+      "production_sha256": null,
+      "fixture_path": "a_quantale_theoretic_approach/v-predicate-extraction-pipeline/fixtures/bioenergetics_sub_go.obo",
+      "fixture_byte_size": 2266,
+      "fixture_sha256": "1468518799d4bf81ee4f94de13a4ec82d0df1ee2d3b1732dd6c1bc8aee69784a",
+      "notes": "Rolling OBO endpoint: verifies non-empty OBO header data-version, exact license/URI match, and identical Run 1 vs Run 2 SHA-256."
+    },
+    "chebi": {
+      "source_uri": "https://ftp.ebi.ac.uk/pub/databases/chebi/ontology/chebi_lite.obo",
+      "version": "rolling-obo-data-version",
+      "license": "CC-BY-4.0",
+      "rolling_release": true,
+      "production_sha256": null,
+      "fixture_path": "a_quantale_theoretic_approach/v-predicate-extraction-pipeline/fixtures/phenol_sub_chebi.obo",
+      "fixture_byte_size": 2029,
+      "fixture_sha256": "f8c39b6dc3ed872f2c15909128a778b3c8f39e34ef59418ec1757047508fb89b",
+      "notes": "Rolling ChEBI Lite OBO endpoint: verifies non-empty OBO header data-version, exact license/URI match, and identical Run 1 vs Run 2 SHA-256."
+    },
+    "openmath": {
+      "source_uri": "https://www.openmath.org/cd/group1.ocd",
+      "version": "2.0",
+      "license": "OpenMath-2.0",
+      "rolling_release": false,
+      "production_sha256": "ca83cbb31291be094651a78122a302db38e0c37f9c1b93cd174ef3581f11357b",
+      "fixture_path": "a_quantale_theoretic_approach/v-predicate-extraction-pipeline/fixtures/group_theory_sub_openmath.ocd",
+      "fixture_byte_size": 4071,
+      "fixture_sha256": "950c3499c89de315681316977dac71da2d2662224c743b61e4a8d280be268e1e",
+      "notes": "Official OpenMath 2.0 group1 Content Dictionary verified by SHA-256."
+    },
+    "conceptnet": {
+      "source_uri": "https://s3.amazonaws.com/conceptnet/downloads/2019/edges/conceptnet-assertions-5.7.0.csv.gz",
+      "version": "5.7.0",
+      "license": "CC-BY-SA-4.0",
+      "rolling_release": false,
+      "production_sha256": "accd65fe94038584295574ddc26e1500c1919c8c4532bf771811cafd0948af7e",
+      "fixture_path": "a_quantale_theoretic_approach/v-predicate-extraction-pipeline/fixtures/conceptnet_sub.json",
+      "fixture_byte_size": 2671,
+      "fixture_sha256": "0dc24334d2e936f779272309e5f99bd29f8c0b231cb37333d041d0b28def718a",
+      "notes": "ConceptNet 5.7.0 (497,963,447 bytes gzipped, ~34M raw rows); immutable production SHA-256 verified and pinned."
+    }
+  }
+}

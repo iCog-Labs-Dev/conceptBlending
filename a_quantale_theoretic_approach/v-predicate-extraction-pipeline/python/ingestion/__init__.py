@@ -29,6 +29,15 @@ from .quality import (
     audit_snapshot,
     record_content_sha256,
 )
+from .readiness import (
+    DEFAULT_FIVE_SOURCE_PROBES,
+    READINESS_REPORT_VERSION,
+    DomainProbe,
+    ReadinessEvaluationError,
+    evaluate_domain_probes,
+    evaluate_readiness,
+    load_pinned_sources,
+)
 from .sinks import BaseSink, InMemoryTestSink, MettaFileSink, PathMapSink
 from .wordnet_adapter import WordNetAdapter, safe_metta_symbol
 
@@ -38,6 +47,8 @@ __all__ = [
     "BaseSourceAdapter",
     "ChebiAdapter",
     "ConceptNetAdapter",
+    "DEFAULT_FIVE_SOURCE_PROBES",
+    "DomainProbe",
     "FactType",
     "GeneOntologyAdapter",
     "InMemoryTestSink",
@@ -52,13 +63,18 @@ __all__ = [
     "PathMapSink",
     "ProvenanceType",
     "QUALITY_REPORT_VERSION",
+    "READINESS_REPORT_VERSION",
     "RawRecord",
+    "ReadinessEvaluationError",
     "SourceAcquisitionEngine",
     "SourceAcquisitionError",
     "SourceArtifact",
     "StreamingQualityValidator",
     "WordNetAdapter",
     "audit_snapshot",
+    "evaluate_domain_probes",
+    "evaluate_readiness",
+    "load_pinned_sources",
     "record_content_sha256",
     "safe_metta_symbol",
 ]

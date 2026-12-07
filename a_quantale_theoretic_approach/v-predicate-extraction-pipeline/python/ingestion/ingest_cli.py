@@ -4,12 +4,20 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import sys
+import tempfile
 from typing import List, Optional
 
 from ingestion.acquisition import SourceAcquisitionError
+from ingestion.chebi_adapter import ChebiAdapter
+from ingestion.conceptnet_adapter import ConceptNetAdapter
+from ingestion.go_adapter import GeneOntologyAdapter
+from ingestion.openmath_adapter import OpenMathAdapter
 from ingestion.orchestrator import MultiSourceOrchestrator
+from ingestion.readiness import evaluate_readiness
+from ingestion.wordnet_adapter import WordNetAdapter
 from v_predicate_contract import ContractValidationError
 
 
@@ -56,8 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-dir",
         type=str,
-        default="kb/generated",
-        help="Output directory for generated .metta knowledge bases. Default: kb/generated",
+        default=None,
+        help="Explicit output directory for generated .metta/JSONL artifacts (defaults to V_PREDICATE_OUTPUT_DIR or system temp dir).",
     )
     parser.add_argument(
         "--download",
@@ -94,10 +102,43 @@ def build_parser() -> argparse.ArgumentParser:
         help="Limit number of records extracted per source (useful for testing).",
     )
     parser.add_argument(
+        "--conceptnet-limit",
+        type=int,
+        default=None,
+        help="Optional record cap specifically for ConceptNet so WordNet/GO/ChEBI/OpenMath can run unbounded.",
+    )
+    parser.add_argument(
         "--audit-snapshot",
         type=str,
         default=None,
         help="Audit an existing published snapshot directory (or current/ generation) and exit non-zero on failure.",
+    )
+    parser.add_argument(
+        "--evaluate-readiness",
+        action="store_true",
+        help="Run repeated ingestion evaluation, determinism check, domain probes, and emit readiness_report.json/.md.",
+    )
+    parser.add_argument(
+        "--pins-file",
+        type=str,
+        default=None,
+        help="Optional path to pinned_sources.json lockfile used during --evaluate-readiness.",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=str,
+        default=None,
+        help="Optional explicit cache directory root for source artifact downloads.",
+    )
+    parser.add_argument(
+        "--no-verify-pins",
+        action="store_true",
+        help="Skip cryptographic pin checks during --evaluate-readiness (not recommended).",
+    )
+    parser.add_argument(
+        "--full-wordnet",
+        action="store_true",
+        help="Enable full WordNet corpus traversal during ingestion or readiness evaluation.",
     )
     parser.add_argument(
         "--verbose",
@@ -118,7 +159,20 @@ def main(args: Optional[List[str]] = None) -> int:
         print(f"Error: {err}", file=sys.stderr)
         return 1
 
-    output_dir = Path(parsed_args.output_dir)
+    default_out = os.environ.get("V_PREDICATE_OUTPUT_DIR") or str(
+        Path(tempfile.gettempdir()) / "concept_blending_kb"
+    )
+    output_dir = Path(parsed_args.output_dir or default_out)
+
+    if parsed_args.evaluate_readiness and parsed_args.audit_snapshot:
+        print("Error: --evaluate-readiness cannot be combined with --audit-snapshot", file=sys.stderr)
+        return 1
+    if parsed_args.evaluate_readiness and parsed_args.dry_run:
+        print("Error: --evaluate-readiness cannot be combined with --dry-run", file=sys.stderr)
+        return 1
+    if parsed_args.evaluate_readiness and parsed_args.format != "all":
+        print("Error: --evaluate-readiness requires --format all", file=sys.stderr)
+        return 1
 
     if parsed_args.verbose:
         src_names = sources if sources else "ALL (wordnet, go, chebi, openmath, conceptnet)"
@@ -130,9 +184,8 @@ def main(args: Optional[List[str]] = None) -> int:
         print(f"Download Live Data: {parsed_args.download}")
         print(f"Record Limit Per Source: {parsed_args.limit}")
 
-    orchestrator = MultiSourceOrchestrator()
-
     if parsed_args.audit_snapshot:
+        orchestrator = MultiSourceOrchestrator()
         try:
             report = orchestrator.audit_snapshot(
                 parsed_args.audit_snapshot,
@@ -163,6 +216,64 @@ def main(args: Optional[List[str]] = None) -> int:
             for err_msg in report["validation"]["errors"][:10]:
                 print(f"  - {err_msg}")
         return 0 if status == "PASSED" else 1
+
+    if parsed_args.evaluate_readiness:
+        try:
+            readiness_report = evaluate_readiness(
+                output_dir,
+                sources=sources,
+                download=parsed_args.download,
+                force_refresh=parsed_args.force_refresh,
+                limit_per_source=parsed_args.limit,
+                conceptnet_limit=parsed_args.conceptnet_limit,
+                wordnet_full_traversal=parsed_args.full_wordnet,
+                pins_file=parsed_args.pins_file,
+                verify_pins=not parsed_args.no_verify_pins,
+                cache_dir=parsed_args.cache_dir,
+                strict=False,
+                verbose=parsed_args.verbose,
+            )
+        except (
+            FileNotFoundError,
+            FileExistsError,
+            ContractValidationError,
+            SourceAcquisitionError,
+        ) as err:
+            print(f"Readiness Error: {err}", file=sys.stderr)
+            return 1
+
+        r1 = readiness_report["runs"]["run_1"]
+        r2 = readiness_report["runs"]["run_2"]
+        print("\n=== Readiness Evaluation Complete ===")
+        print(f"Readiness Status:       {readiness_report['status']}")
+        print(f"Integration Ready:      {readiness_report['integration_ready']}")
+        print(f"Mode:                   {readiness_report['mode']}")
+        print(f"Determinism Verified:   {readiness_report['determinism']['verified']}")
+        print(f"Run 1 Elapsed (s):      {r1['elapsed_seconds']:.4f}")
+        print(f"Run 2 Elapsed (s):      {r2['elapsed_seconds']:.4f}")
+        print(f"Peak RSS (KiB):         {max(r1['peak_rss_kib'], r2['peak_rss_kib'])}")
+        print(f"Total JSONL Facts:      {r1['summary']['total_jsonl_facts']}")
+        print(f"Total Output Bytes:     {r1['output_sizes']['total_output_bytes']}")
+        print(f"Readiness Report:       {output_dir.resolve() / 'readiness_report.json'}")
+        if readiness_report["failures"]:
+            print("Failures:")
+            for msg in readiness_report["failures"][:10]:
+                print(f"  - {msg}")
+        return 0 if readiness_report["status"] == "PASSED" else 1
+
+    cache_root = Path(parsed_args.cache_dir).resolve() if parsed_args.cache_dir else None
+    orchestrator = MultiSourceOrchestrator(
+        adapters=[
+            WordNetAdapter(
+                full_traversal=parsed_args.full_wordnet,
+                cache_dir=(cache_root / "wordnet") if cache_root else None,
+            ),
+            GeneOntologyAdapter(cache_dir=(cache_root / "gene_ontology") if cache_root else None),
+            ChebiAdapter(cache_dir=(cache_root / "chebi") if cache_root else None),
+            OpenMathAdapter(cache_dir=(cache_root / "openmath") if cache_root else None),
+            ConceptNetAdapter(cache_dir=(cache_root / "conceptnet") if cache_root else None),
+        ]
+    )
 
     summary = orchestrator.run_ingestion(
         sources=sources,

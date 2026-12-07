@@ -90,6 +90,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
         languages: Optional[Set[str]] = None,
         relations: Optional[Set[str]] = None,
         concepts: Optional[Set[str]] = None,
+        source_uri: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
     ) -> None:
         self.fixture_path = (
             fixture_path.resolve()
@@ -109,7 +111,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
         self.version = "5.7.0"
         self.license = "CC-BY-SA-4.0"
         self.transformation = "conceptnet_adapter_v1"
-        self.source_uri = "https://s3.amazonaws.com/conceptnet/downloads/2019/edges/conceptnet-assertions-5.7.0.csv.gz"
+        self.source_uri = source_uri or "https://s3.amazonaws.com/conceptnet/downloads/2019/edges/conceptnet-assertions-5.7.0.csv.gz"
+        self.expected_sha256 = expected_sha256
         self.target_filename = "conceptnet-assertions-5.7.0.csv.gz"
 
     def fetch_artifact(
@@ -130,10 +133,12 @@ class ConceptNetAdapter(BaseSourceAdapter):
             download=download,
             force_refresh=force_refresh,
             fixture_path=self.fixture_path,
+            expected_sha256=self.expected_sha256,
             version=self.version,
             license_str=self.license,
         )
         self.last_artifact = artifact
+        self.version = artifact.source_version
         return artifact
 
     def fetch(self, download: bool = False, cache_dir: Optional[Path] = None) -> Path:
@@ -222,6 +227,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
         languages: Optional[Set[str]] = None,
     ) -> Iterator[FactRecord]:
         """Stream canonical typed V-predicate fact records from ConceptNet assertions."""
+        if limit is not None and limit <= 0:
+            return
         artifact = self.last_artifact if self.last_artifact is not None else self.fetch_artifact(download=False)
         source_file = artifact.local_path
 
@@ -245,6 +252,12 @@ class ConceptNetAdapter(BaseSourceAdapter):
 
         for rel_raw, start_raw, end_raw, weight in self._stream_raw_entries(source_file):
             if not rel_raw or not start_raw or not end_raw:
+                continue
+            if any(
+                raw_uri.startswith("/c/")
+                and (len(raw_uri.split("/")) < 4 or not raw_uri.split("/")[3].strip())
+                for raw_uri in (start_raw, end_raw)
+            ):
                 continue
 
             # 1. Language filter
@@ -272,6 +285,7 @@ class ConceptNetAdapter(BaseSourceAdapter):
             strength = round(min(1.0, max(0.0, weight / 5.0)), 3)
             confidence = round(min(0.95, max(0.1, 0.5 + 0.1 * min(weight, 4.0))), 3)
             truth = TruthValue(strength=strength, confidence=confidence)
+            edge_sig = f"{start_raw}|{end_raw}|{strength:.3f}_{confidence:.3f}"
 
             provenance = Provenance(
                 source=self.source_name,
@@ -283,11 +297,12 @@ class ConceptNetAdapter(BaseSourceAdapter):
                 origin=FactOrigin.ASSERTED,
             )
 
-            rel_lower = rel_raw.lower()
+            rel_lower = rel_raw.strip().lower()
+            rel_name = rel_lower.rstrip("/").rsplit("/", 1)[-1]
             fact: Optional[FactRecord] = None
 
-            if "/r/isa" in rel_lower or rel_lower == "isa":
-                edge_id = stable_evidence_id("sort", "conceptnet", start, end)
+            if rel_name == "isa":
+                edge_id = stable_evidence_id("sort", "conceptnet", edge_sig, start, end)
                 fact = SortFact(
                     evidence_id=edge_id,
                     edge_id=edge_id,
@@ -298,8 +313,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
                     provenance=provenance,
                 )
 
-            elif "/r/usedfor" in rel_lower or rel_lower == "usedfor":
-                edge_id = stable_evidence_id("predicate", "conceptnet", start, "used_for", end)
+            elif rel_name == "usedfor":
+                edge_id = stable_evidence_id("predicate", "conceptnet", edge_sig, start, "used_for", end)
                 fact = PredicateFact(
                     evidence_id=edge_id,
                     edge_id=edge_id,
@@ -310,8 +325,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
                     provenance=provenance,
                 )
 
-            elif "/r/capableof" in rel_lower or rel_lower == "capableof":
-                edge_id = stable_evidence_id("predicate", "conceptnet", start, "capable_of", end)
+            elif rel_name == "capableof":
+                edge_id = stable_evidence_id("predicate", "conceptnet", edge_sig, start, "capable_of", end)
                 fact = PredicateFact(
                     evidence_id=edge_id,
                     edge_id=edge_id,
@@ -322,8 +337,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
                     provenance=provenance,
                 )
 
-            elif "/r/atlocation" in rel_lower or rel_lower == "atlocation":
-                edge_id = stable_evidence_id("predicate", "conceptnet", start, "at_location", end)
+            elif rel_name == "atlocation":
+                edge_id = stable_evidence_id("predicate", "conceptnet", edge_sig, start, "at_location", end)
                 fact = PredicateFact(
                     evidence_id=edge_id,
                     edge_id=edge_id,
@@ -334,8 +349,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
                     provenance=provenance,
                 )
 
-            elif "/r/partof" in rel_lower or rel_lower == "partof":
-                edge_id = stable_evidence_id("predicate", "conceptnet", start, "part_of", end)
+            elif rel_name == "partof":
+                edge_id = stable_evidence_id("predicate", "conceptnet", edge_sig, start, "part_of", end)
                 fact = PredicateFact(
                     evidence_id=edge_id,
                     edge_id=edge_id,
@@ -346,9 +361,9 @@ class ConceptNetAdapter(BaseSourceAdapter):
                     provenance=provenance,
                 )
 
-            elif "/r/hasproperty" in rel_lower or rel_lower == "hasproperty":
-                prop_id = stable_evidence_id("prop", "conceptnet", start, end)
-                edge_id = stable_evidence_id("property", "conceptnet", start, end)
+            elif rel_name == "hasproperty":
+                prop_id = stable_evidence_id("prop", "conceptnet", edge_sig, start, end)
+                edge_id = stable_evidence_id("property", "conceptnet", edge_sig, start, end)
                 fact = PropertyFact(
                     evidence_id=edge_id,
                     edge_id=edge_id,
@@ -360,8 +375,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
                     provenance=provenance,
                 )
 
-            elif "/r/causes" in rel_lower or rel_lower == "causes":
-                edge_id = stable_evidence_id("predicate", "conceptnet", start, "causes", end)
+            elif rel_name == "causes":
+                edge_id = stable_evidence_id("predicate", "conceptnet", edge_sig, start, "causes", end)
                 fact = PredicateFact(
                     evidence_id=edge_id,
                     edge_id=edge_id,
