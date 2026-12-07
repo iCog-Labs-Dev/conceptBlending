@@ -1,0 +1,112 @@
+name: Full-Scale Ingestion Readiness Evaluation
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit_per_source:
+        description: "Optional global limit per source (blank = unbounded GO/ChEBI/OpenMath/WordNet)"
+        required: false
+        default: ""
+      conceptnet_limit:
+        description: "Optional ConceptNet record cap (blank = unbounded ~34M scan, e.g. 25000 for weekly CI)"
+        required: false
+        default: "25000"
+      full_wordnet:
+        description: "Enable exhaustive WordNet corpus traversal (~82k noun synsets)"
+        required: false
+        default: true
+        type: boolean
+      force_refresh:
+        description: "Force re-download of cached source archives"
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    - cron: "0 3 * * 0"
+
+jobs:
+  readiness-evaluation:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set Up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Lightweight Ingestion Runtime Dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install "nltk>=3.8.1"
+
+      - name: Restore Source Acquisition Cache
+        uses: actions/cache@v4
+        with:
+          path: a_quantale_theoretic_approach/v-predicate-extraction-pipeline/data/cache
+          key: ingestion-readiness-cache-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            ingestion-readiness-cache-${{ runner.os }}-
+
+      - name: Run Full-Scale Five-Source Readiness Evaluation
+        env:
+          PYTHONPATH: ${{ github.workspace }}/a_quantale_theoretic_approach/v-predicate-extraction-pipeline/python:${{ github.workspace }}
+          INPUT_LIMIT_PER_SOURCE: ${{ inputs.limit_per_source }}
+          INPUT_CONCEPTNET_LIMIT: ${{ inputs.conceptnet_limit }}
+          INPUT_FULL_WORDNET: ${{ inputs.full_wordnet }}
+          INPUT_FORCE_REFRESH: ${{ inputs.force_refresh }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          cmd=(
+            python3
+            a_quantale_theoretic_approach/v-predicate-extraction-pipeline/python/ingestion/ingest_cli.py
+            --evaluate-readiness
+            --sources all
+            --download
+            --output-dir /tmp/full_scale_readiness
+            --verbose
+          )
+          if [ "$INPUT_FULL_WORDNET" = "true" ] || [ "$EVENT_NAME" = "schedule" ]; then
+            cmd+=(--full-wordnet)
+          fi
+          if [ "$INPUT_FORCE_REFRESH" = "true" ]; then
+            cmd+=(--force-refresh)
+          fi
+          if [ -n "$INPUT_LIMIT_PER_SOURCE" ]; then
+            cmd+=(--limit "$INPUT_LIMIT_PER_SOURCE")
+          fi
+          if [ -n "$INPUT_CONCEPTNET_LIMIT" ]; then
+            cmd+=(--conceptnet-limit "$INPUT_CONCEPTNET_LIMIT")
+          elif [ "$EVENT_NAME" = "schedule" ] && [ -z "$INPUT_LIMIT_PER_SOURCE" ]; then
+            # Scheduled weekly CI keeps GO/ChEBI/OpenMath/WordNet unbounded while capping 34M-row ConceptNet to < 90m
+            cmd+=(--conceptnet-limit 25000)
+          fi
+
+          "${cmd[@]}"
+
+          test -s /tmp/full_scale_readiness/readiness_report.json
+          test -s /tmp/full_scale_readiness/readiness_report.md
+          test -s /tmp/full_scale_readiness/run_1/current/quality_report.json
+          test -s /tmp/full_scale_readiness/run_1/current/run_manifest.json
+
+          python3 -c "import json; r=json.load(open('/tmp/full_scale_readiness/readiness_report.json')); assert r['status'] == 'PASSED', f'Readiness failed: {r.get(\"failures\")}'; assert r['determinism']['verified'] is True"
+
+      - name: Collect Readiness Artifacts
+        if: always()
+        run: |
+          mkdir -p /tmp/readiness_artifacts
+          cp /tmp/full_scale_readiness/readiness_report.json /tmp/readiness_artifacts/ 2>/dev/null || true
+          cp /tmp/full_scale_readiness/readiness_report.md /tmp/readiness_artifacts/ 2>/dev/null || true
+          cp /tmp/full_scale_readiness/run_1/current/quality_report.json /tmp/readiness_artifacts/run_1_quality_report.json 2>/dev/null || true
+          cp /tmp/full_scale_readiness/run_1/current/run_manifest.json /tmp/readiness_artifacts/run_1_run_manifest.json 2>/dev/null || true
+
+      - name: Upload Readiness Report & Manifests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: five-source-readiness-report
+          path: /tmp/readiness_artifacts/
+          retention-days: 30
