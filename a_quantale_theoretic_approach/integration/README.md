@@ -117,3 +117,21 @@ the extractor's static KB imports relative to the extractor process directory,
 whereas the quantale/optimality modules resolve repository-root imports. The
 data contract is integrated and tested; making both bootstraps share one process
 requires first normalizing the extractor's static import paths.
+
+## Hom enrichment stage
+
+The Hom stage runs in Python before the PeTTa query. `python/hom_enrichment_support.py` takes frozen MeTTa text and
+returns either the `HomEnrichmentResult` report (`build_hom_enrichment_text`) or the complete
+`OptimalityEnrichmentArtifacts` atom (`build_optimality_artifacts_text`). That atom is passed to
+`q-run-complete-blend-pipeline` as its existing artifacts argument; PeTTa does not call into Python for it. There is
+no second pipeline entry point. `HOM_LOG_LEVEL` controls logging.
+
+The vital-relation families, correspondences, property evidence and relevance evidence stay with their own
+producers and arrive as `ExternalOptimalityEvidence`. Each family must be built on the category terms from
+`HomEnrichmentResult.category_terms()`; `q-build-optimality-context` requires a family's category to equal the source of
+the corresponding map, and the Python side rejects a family that is not.
+
+`q-run-complete-after-structural` now prepares the optimality context once and derives the structural record's
+`EnrichedHomValues` and `VColimitCheck` fields from what optimality did with the supplied artifacts
+(`q-hom-boundary-status`, `q-structural-with-hom-status` in `optimality-integration.metta`). With `()` artifacts the
+fields keep the earlier `Pending`/`Blocked` values. These MeTTa rules have not been executed.
