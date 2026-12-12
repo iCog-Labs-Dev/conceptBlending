@@ -64,6 +64,24 @@ from .serialization import (
     write_family_json,
     write_result_json,
 )
+from .assembly import (
+    AssembledSpaces,
+    PropertyCorrespondence,
+    VPredicateSpace,
+    assemble_spaces,
+    blend_property_name,
+    parse_property_mappings,
+    parse_vpredicate_space,
+)
+from .diagnostics import (
+    HomDiagnostic,
+    Severity,
+)
+from .world_clusters import (
+    WorldCluster,
+    WorldClusterMap,
+    WorldRole,
+)
 
 __all__ = [
     "ConceptAtomspaceReader",
@@ -118,4 +136,16 @@ __all__ = [
     "write_result_json",
     "write_family_json",
     "InMemoryEvidenceProvider",
+    "AssembledSpaces",
+    "PropertyCorrespondence",
+    "VPredicateSpace",
+    "assemble_spaces",
+    "blend_property_name",
+    "parse_property_mappings",
+    "parse_vpredicate_space",
+    "HomDiagnostic",
+    "Severity",
+    "WorldCluster",
+    "WorldClusterMap",
+    "WorldRole",
 ]
