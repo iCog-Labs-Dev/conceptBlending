@@ -140,11 +140,17 @@
                             $enriched-source-a $enriched-source-b
                             $property-mappings $world-clusters
                             $world-spec-registry))
+                      ($prepared
+                         (q-prepare-integrated-optimality-context
+                            $structural $colimit $artifacts))
                       ($optimality
-                         (q-evaluate-integrated-optimality
-                            $structural $colimit $artifacts)))
+                         (q-evaluate-optimality-integration-result $prepared))
+                      ($hom-status
+                         (q-hom-boundary-status $artifacts $prepared $optimality))
+                      ($structural-final
+                         (q-structural-with-hom-status $structural $hom-status)))
                       (q-complete-pipeline-package
-                         $structural $colimit $optimality))
+                         $structural-final $colimit $optimality))
                    (q-complete-pipeline-invalid-scalars
                       $structural SourceB ConceptOrPerspectiveMismatch))
                (q-complete-pipeline-invalid-scalars

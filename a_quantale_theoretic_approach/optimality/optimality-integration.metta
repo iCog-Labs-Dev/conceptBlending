@@ -185,3 +185,76 @@
 (= (q-evaluate-optimality-integration-result
       (OptimalityIntegrationResult Ready $value $context))
    (q-enriched-optimality-evaluator $context))
+
+; Hom boundary status. The structural stage can only report Pending because no
+; Hom artifacts exist yet. After optimality has consumed them, the status is
+; derived from what it did with the supplied artifacts:
+;   (HomBoundaryStatus (EnrichedHomValues Status Detail)
+;                      (VColimitCheck Status Detail))
+; Arguments: the artifacts as supplied, the result of
+; q-prepare-integrated-optimality-context, and the evaluated optimality result.
+
+(= (q-constraint-by-name $name $constraints)
+   (if (== $constraints ())
+       ()
+       (let* (($head (car-atom $constraints))
+              ($tail (cdr-atom $constraints)))
+          (if (== (q-constraint-name $head) $name)
+              $head
+              (q-constraint-by-name $name $tail)))))
+
+(= (q-optimality-constraint-named
+      $name (VOptimalityResult $status $constraints $value))
+   (q-constraint-by-name $name $constraints))
+
+(= (q-vcolimit-check-status ())
+   (VColimitCheck Blocked EnrichedHomValues))
+(= (q-vcolimit-check-status
+      (VConstraintResult Integration Evaluated $value (UniversalProperty Verified)))
+   (VColimitCheck Ready EnrichedHomValues))
+(= (q-vcolimit-check-status
+      (VConstraintResult Integration Evaluated $value (UniversalProperty Violated)))
+   (VColimitCheck Failed UniversalPropertyViolated))
+(= (q-vcolimit-check-status
+      (VConstraintResult Integration Blocked $value $reason))
+   (VColimitCheck Blocked $reason))
+
+(= (q-hom-boundary-status () $prepared $optimality)
+   (HomBoundaryStatus
+      (EnrichedHomValues Pending HomExtractionPipeline)
+      (VColimitCheck Blocked EnrichedHomValues)))
+(= (q-hom-boundary-status
+      (OptimalityEnrichmentArtifacts
+         $vcolimit $family-a $family-b $blend-family $correspondences
+         $generic-to-a $generic-to-b $map-a $map-b
+         $blend-to-a $blend-to-b $property-evidence $relevance-evidence)
+      (OptimalityIntegrationResult Blocked $value $reason)
+      $optimality)
+   (HomBoundaryStatus
+      (EnrichedHomValues Blocked $reason)
+      (VColimitCheck Blocked EnrichedHomValues)))
+(= (q-hom-boundary-status
+      (OptimalityEnrichmentArtifacts
+         $vcolimit $family-a $family-b $blend-family $correspondences
+         $generic-to-a $generic-to-b $map-a $map-b
+         $blend-to-a $blend-to-b $property-evidence $relevance-evidence)
+      (OptimalityIntegrationResult Ready $value $context)
+      $optimality)
+   (HomBoundaryStatus
+      (EnrichedHomValues Ready HomExtractionPipeline)
+      (q-vcolimit-check-status
+         (q-optimality-constraint-named Integration $optimality))))
+
+; Rewrite only the two Hom fields of a structural preparation record.  The
+; PropertyTruthScalars field belongs to the GNN stage and is left untouched.
+(= (q-structural-with-hom-status
+      (structural-blend-preparation
+         $generic-name $perspective $sources $source-specs $generic-spec
+         (EnrichmentStatus
+            $scalars
+            (EnrichedHomValues $old-hom-status $old-hom-detail)
+            (VColimitCheck $old-check-status $old-check-detail)))
+      (HomBoundaryStatus $hom-values $vcolimit-check))
+   (structural-blend-preparation
+      $generic-name $perspective $sources $source-specs $generic-spec
+      (EnrichmentStatus $scalars $hom-values $vcolimit-check)))
