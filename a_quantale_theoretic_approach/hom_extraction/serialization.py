@@ -285,11 +285,16 @@ def read_family_json(path: str | Path) -> EnrichedCategoryFamily:
     return family_from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
-def _q_to_metta(value: ProductQuantale) -> str:
+def quantale_to_metta(value: ProductQuantale) -> str:
     worlds = " ".join(
         world.to_metta_atom() for world in sorted(value.logic.value, key=lambda item: item.sort_key())
     )
     return f"(Q ({worlds}) {value.tv.value:.12g})"
+
+
+def object_label(item) -> str:
+    """Property name for ``PropertyObject`` objects; ``str`` for the plain objects of comparison categories."""
+    return item.property_name if hasattr(item, "property_name") else str(item)
 
 
 def category_to_metta(category: VCategory) -> str:
@@ -297,21 +302,20 @@ def category_to_metta(category: VCategory) -> str:
     worlds = " ".join(
         item.to_metta_atom() for item in sorted(category.universe, key=lambda item: item.sort_key())
     )
-    object_names = " ".join(metta_atom(item.property_name) for item in objects)
+    object_names = " ".join(metta_atom(object_label(item)) for item in objects)
     homs = []
     for source, target in sorted(
         category.homs,
-        key=lambda key: (key[0].property_name, key[1].property_name),
+        key=lambda key: (object_label(key[0]), object_label(key[1])),
     ):
         homs.append(
-            f"({metta_atom(source.property_name)} {metta_atom(target.property_name)} "
-            f"{_q_to_metta(category.hom(source, target))})"
+            f"({metta_atom(object_label(source))} {metta_atom(object_label(target))} "
+            f"{quantale_to_metta(category.hom(source, target))})"
         )
     return (
         f"(VCategory {metta_atom(category.name)} ({worlds}) ({object_names}) "
         f"({' '.join(homs)}))"
     )
-
 
 def result_to_metta(result: HomExtractionResult) -> str:
     category = "()" if result.category is None else category_to_metta(result.category)
