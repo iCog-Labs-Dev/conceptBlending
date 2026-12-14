@@ -313,6 +313,35 @@ class TestIngestionOrchestrator(unittest.TestCase):
             self.assertEqual(result.returncode, 0, f"CLI stderr: {result.stderr}")
             self.assertTrue((out_dir / "current" / "run_manifest.json").exists())
 
+    def test_cli_default_output_dir_preserves_kb_generated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cwd_dir = Path(tmp_dir)
+            cli_path = PIPELINE_ROOT / "python" / "ingestion" / "ingest_cli.py"
+            env = os.environ.copy()
+            env["PYTHONPATH"] = f"{PIPELINE_ROOT}/python:{PIPELINE_ROOT.parents[1]}:{env.get('PYTHONPATH', '')}"
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(cli_path),
+                    "--sources",
+                    "openmath",
+                    "--limit",
+                    "5",
+                ],
+                cwd=str(cwd_dir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=120,
+                env=env,
+            )
+
+            self.assertEqual(result.returncode, 0, f"CLI stderr: {result.stderr}\nstdout: {result.stdout}")
+            canonical_jsonl = cwd_dir / "kb" / "generated" / "current" / "canonical_records.jsonl"
+            self.assertTrue(canonical_jsonl.is_file(), f"Expected default output file at {canonical_jsonl}")
+            self.assertGreater(canonical_jsonl.stat().st_size, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

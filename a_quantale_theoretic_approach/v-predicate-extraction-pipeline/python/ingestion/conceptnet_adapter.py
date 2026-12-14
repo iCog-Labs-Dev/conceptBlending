@@ -7,7 +7,7 @@ import json
 import logging
 from pathlib import Path
 import re
-from typing import Iterator, Optional, Set, Tuple
+from typing import Any, Iterable, Iterator, Optional, Set, Tuple, Union
 import zlib
 
 from .acquisition import (
@@ -90,6 +90,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
         languages: Optional[Set[str]] = None,
         relations: Optional[Set[str]] = None,
         concepts: Optional[Set[str]] = None,
+        source_uri: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
     ) -> None:
         self.fixture_path = (
             fixture_path.resolve()
@@ -109,7 +111,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
         self.version = "5.7.0"
         self.license = "CC-BY-SA-4.0"
         self.transformation = "conceptnet_adapter_v1"
-        self.source_uri = "https://s3.amazonaws.com/conceptnet/downloads/2019/edges/conceptnet-assertions-5.7.0.csv.gz"
+        self.source_uri = source_uri or "https://s3.amazonaws.com/conceptnet/downloads/2019/edges/conceptnet-assertions-5.7.0.csv.gz"
+        self.expected_sha256 = expected_sha256
         self.target_filename = "conceptnet-assertions-5.7.0.csv.gz"
 
     def fetch_artifact(
@@ -130,52 +133,62 @@ class ConceptNetAdapter(BaseSourceAdapter):
             download=download,
             force_refresh=force_refresh,
             fixture_path=self.fixture_path,
+            expected_sha256=self.expected_sha256,
             version=self.version,
             license_str=self.license,
         )
         self.last_artifact = artifact
+        self.version = artifact.source_version
         return artifact
 
     def fetch(self, download: bool = False, cache_dir: Optional[Path] = None) -> Path:
         """Locate or retrieve raw ConceptNet file path (backward compatible wrapper)."""
         return self.fetch_artifact(download=download, cache_dir=cache_dir).local_path
 
-    def _stream_raw_entries(self, source_file: Path) -> Iterator[Tuple[str, str, str, float]]:
-        """Stream raw (rel_raw, start_raw, end_raw, weight) tuples from source file."""
+    @staticmethod
+    def _parse_edge_weight(meta_raw: Any) -> float:
+        """Parse ConceptNet edge metadata JSON/scalar into a numeric weight."""
+        if isinstance(meta_raw, (int, float)) and not isinstance(meta_raw, bool):
+            return float(meta_raw)
+        if not meta_raw:
+            return 1.0
+        try:
+            meta = json.loads(meta_raw)
+            if isinstance(meta, dict):
+                return float(meta.get("weight", 1.0))
+            if isinstance(meta, (int, float)) and not isinstance(meta, bool):
+                return float(meta)
+        except Exception:
+            try:
+                return float(meta_raw)
+            except Exception:
+                return 1.0
+        return 1.0
+
+    @staticmethod
+    def _iter_tsv_raw_lines(lines: Iterable[str]) -> Iterator[Tuple[str, str, str, str]]:
+        """Yield raw (rel_raw, start_raw, end_raw, meta_raw) fields from TSV assertion lines."""
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 4:
+                continue
+            meta_raw = parts[4] if len(parts) > 4 else "{}"
+            yield parts[1], parts[2], parts[3], meta_raw
+
+    def _stream_raw_lines(
+        self, source_file: Path
+    ) -> Iterator[Tuple[str, str, str, Union[str, float]]]:
+        """Stream raw (rel_raw, start_raw, end_raw, meta_raw_or_weight) lazily without eager JSON parsing."""
         if str(source_file).endswith(".gz"):
             try:
                 with gzip.open(source_file, "rt", encoding="utf-8", errors="replace") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line or line.startswith("#"):
-                            continue
-                        parts = line.split("\t")
-                        if len(parts) < 4:
-                            continue
-                        rel_raw = parts[1]
-                        start_raw = parts[2]
-                        end_raw = parts[3]
-                        meta_raw = parts[4] if len(parts) > 4 else "{}"
-
-                        weight = 1.0
-                        if meta_raw:
-                            try:
-                                meta = json.loads(meta_raw)
-                                if isinstance(meta, dict):
-                                    weight = float(meta.get("weight", 1.0))
-                                elif isinstance(meta, (int, float)):
-                                    weight = float(meta)
-                            except Exception:
-                                try:
-                                    weight = float(meta_raw)
-                                except Exception:
-                                    weight = 1.0
-
-                        yield rel_raw, start_raw, end_raw, weight
+                    yield from self._iter_tsv_raw_lines(f)
             except (gzip.BadGzipFile, EOFError, zlib.error) as err:
                 logger.error("Corrupted compressed ConceptNet archive at %s: %s", source_file, err)
                 raise ValueError(f"Corrupted compressed ConceptNet archive at {source_file}: {err}") from err
-
         elif str(source_file).endswith(".json"):
             with open(source_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -188,31 +201,17 @@ class ConceptNetAdapter(BaseSourceAdapter):
                 yield rel_raw, start_raw, end_raw, weight
         else:
             with open(source_file, "r", encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    parts = line.split("\t")
-                    if len(parts) < 4:
-                        continue
-                    rel_raw = parts[1]
-                    start_raw = parts[2]
-                    end_raw = parts[3]
-                    meta_raw = parts[4] if len(parts) > 4 else "{}"
-                    weight = 1.0
-                    if meta_raw:
-                        try:
-                            meta = json.loads(meta_raw)
-                            if isinstance(meta, dict):
-                                weight = float(meta.get("weight", 1.0))
-                            elif isinstance(meta, (int, float)):
-                                weight = float(meta)
-                        except Exception:
-                            try:
-                                weight = float(meta_raw)
-                            except Exception:
-                                weight = 1.0
-                    yield rel_raw, start_raw, end_raw, weight
+                yield from self._iter_tsv_raw_lines(f)
+
+    def _stream_raw_entries(self, source_file: Path) -> Iterator[Tuple[str, str, str, float]]:
+        """Stream raw (rel_raw, start_raw, end_raw, weight) tuples from source file."""
+        for rel_raw, start_raw, end_raw, meta_raw in self._stream_raw_lines(source_file):
+            weight = (
+                meta_raw
+                if isinstance(meta_raw, float)
+                else self._parse_edge_weight(meta_raw)
+            )
+            yield rel_raw, start_raw, end_raw, weight
 
     def stream_facts(
         self,
@@ -222,6 +221,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
         languages: Optional[Set[str]] = None,
     ) -> Iterator[FactRecord]:
         """Stream canonical typed V-predicate fact records from ConceptNet assertions."""
+        if limit is not None and limit <= 0:
+            return
         artifact = self.last_artifact if self.last_artifact is not None else self.fetch_artifact(download=False)
         source_file = artifact.local_path
 
@@ -243,8 +244,24 @@ class ConceptNetAdapter(BaseSourceAdapter):
         emitted_count = 0
         prov_uri = artifact.source_uri if artifact.provenance_type != ProvenanceType.FIXTURE else self.source_uri
 
-        for rel_raw, start_raw, end_raw, weight in self._stream_raw_entries(source_file):
+        supported_rel_names = {
+            "isa",
+            "usedfor",
+            "capableof",
+            "atlocation",
+            "partof",
+            "hasproperty",
+            "causes",
+        }
+
+        for rel_raw, start_raw, end_raw, meta_raw in self._stream_raw_lines(source_file):
             if not rel_raw or not start_raw or not end_raw:
+                continue
+            if any(
+                raw_uri.startswith("/c/")
+                and (len(raw_uri.split("/")) < 4 or not raw_uri.split("/")[3].strip())
+                for raw_uri in (start_raw, end_raw)
+            ):
                 continue
 
             # 1. Language filter
@@ -268,10 +285,23 @@ class ConceptNetAdapter(BaseSourceAdapter):
                 if rel_symbol not in normalized_relations and (active_relations is None or rel_raw not in active_relations):
                     continue
 
+            rel_lower = rel_raw.strip().lower()
+            rel_name = rel_lower.rstrip("/").rsplit("/", 1)[-1]
+            if rel_name not in supported_rel_names:
+                continue
+
+            # Parse edge metadata JSON only after all lightweight filters succeed
+            weight = (
+                meta_raw
+                if isinstance(meta_raw, float)
+                else self._parse_edge_weight(meta_raw)
+            )
+
             # Scale weight to strength and confidence
             strength = round(min(1.0, max(0.0, weight / 5.0)), 3)
             confidence = round(min(0.95, max(0.1, 0.5 + 0.1 * min(weight, 4.0))), 3)
             truth = TruthValue(strength=strength, confidence=confidence)
+            edge_sig = f"{start_raw}|{end_raw}|{strength:.3f}_{confidence:.3f}"
 
             provenance = Provenance(
                 source=self.source_name,
@@ -283,11 +313,10 @@ class ConceptNetAdapter(BaseSourceAdapter):
                 origin=FactOrigin.ASSERTED,
             )
 
-            rel_lower = rel_raw.lower()
             fact: Optional[FactRecord] = None
 
-            if "/r/isa" in rel_lower or rel_lower == "isa":
-                edge_id = stable_evidence_id("sort", "conceptnet", start, end)
+            if rel_name == "isa":
+                edge_id = stable_evidence_id("sort", "conceptnet", edge_sig, start, end)
                 fact = SortFact(
                     evidence_id=edge_id,
                     edge_id=edge_id,
@@ -298,8 +327,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
                     provenance=provenance,
                 )
 
-            elif "/r/usedfor" in rel_lower or rel_lower == "usedfor":
-                edge_id = stable_evidence_id("predicate", "conceptnet", start, "used_for", end)
+            elif rel_name == "usedfor":
+                edge_id = stable_evidence_id("predicate", "conceptnet", edge_sig, start, "used_for", end)
                 fact = PredicateFact(
                     evidence_id=edge_id,
                     edge_id=edge_id,
@@ -310,8 +339,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
                     provenance=provenance,
                 )
 
-            elif "/r/capableof" in rel_lower or rel_lower == "capableof":
-                edge_id = stable_evidence_id("predicate", "conceptnet", start, "capable_of", end)
+            elif rel_name == "capableof":
+                edge_id = stable_evidence_id("predicate", "conceptnet", edge_sig, start, "capable_of", end)
                 fact = PredicateFact(
                     evidence_id=edge_id,
                     edge_id=edge_id,
@@ -322,8 +351,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
                     provenance=provenance,
                 )
 
-            elif "/r/atlocation" in rel_lower or rel_lower == "atlocation":
-                edge_id = stable_evidence_id("predicate", "conceptnet", start, "at_location", end)
+            elif rel_name == "atlocation":
+                edge_id = stable_evidence_id("predicate", "conceptnet", edge_sig, start, "at_location", end)
                 fact = PredicateFact(
                     evidence_id=edge_id,
                     edge_id=edge_id,
@@ -334,8 +363,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
                     provenance=provenance,
                 )
 
-            elif "/r/partof" in rel_lower or rel_lower == "partof":
-                edge_id = stable_evidence_id("predicate", "conceptnet", start, "part_of", end)
+            elif rel_name == "partof":
+                edge_id = stable_evidence_id("predicate", "conceptnet", edge_sig, start, "part_of", end)
                 fact = PredicateFact(
                     evidence_id=edge_id,
                     edge_id=edge_id,
@@ -346,9 +375,9 @@ class ConceptNetAdapter(BaseSourceAdapter):
                     provenance=provenance,
                 )
 
-            elif "/r/hasproperty" in rel_lower or rel_lower == "hasproperty":
-                prop_id = stable_evidence_id("prop", "conceptnet", start, end)
-                edge_id = stable_evidence_id("property", "conceptnet", start, end)
+            elif rel_name == "hasproperty":
+                prop_id = stable_evidence_id("prop", "conceptnet", edge_sig, start, end)
+                edge_id = stable_evidence_id("property", "conceptnet", edge_sig, start, end)
                 fact = PropertyFact(
                     evidence_id=edge_id,
                     edge_id=edge_id,
@@ -360,8 +389,8 @@ class ConceptNetAdapter(BaseSourceAdapter):
                     provenance=provenance,
                 )
 
-            elif "/r/causes" in rel_lower or rel_lower == "causes":
-                edge_id = stable_evidence_id("predicate", "conceptnet", start, "causes", end)
+            elif rel_name == "causes":
+                edge_id = stable_evidence_id("predicate", "conceptnet", edge_sig, start, "causes", end)
                 fact = PredicateFact(
                     evidence_id=edge_id,
                     edge_id=edge_id,

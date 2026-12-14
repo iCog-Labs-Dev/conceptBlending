@@ -42,6 +42,8 @@ class GeneOntologyAdapter(BaseSourceAdapter):
         self,
         obo_path: Optional[Path] = None,
         cache_dir: Optional[Path] = None,
+        source_uri: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
     ) -> None:
         if obo_path is not None:
             self.obo_path = Path(obo_path).resolve()
@@ -55,7 +57,8 @@ class GeneOntologyAdapter(BaseSourceAdapter):
 
         self.source_name = "gene_ontology"
         self.license = "CC-BY-4.0"
-        self.source_uri = "http://current.geneontology.org/ontology/go.obo"
+        self.source_uri = source_uri or "http://current.geneontology.org/ontology/go.obo"
+        self.expected_sha256 = expected_sha256
         self.transformation = "go_adapter_v1"
         self.version = self._get_file_version(self.obo_path)
 
@@ -114,6 +117,7 @@ class GeneOntologyAdapter(BaseSourceAdapter):
             download=download,
             force_refresh=force_refresh,
             fixture_path=self.obo_path,
+            expected_sha256=self.expected_sha256,
             version=self.version,
             license_str=self.license,
             version_extractor=self._get_file_version,
@@ -228,6 +232,8 @@ class GeneOntologyAdapter(BaseSourceAdapter):
 
     def stream_facts(self, limit: Optional[int] = None) -> Iterator[FactRecord]:
         """Stream canonical typed V-predicate fact records under v-predicate/1 in bounded memory."""
+        if limit is not None and limit <= 0:
+            return
         artifact = (
             self.last_artifact
             if self.last_artifact is not None
@@ -247,13 +253,16 @@ class GeneOntologyAdapter(BaseSourceAdapter):
                 continue
             namespace = term.get("namespace", "")
             term_id = term["id"]
+            term_tok = safe_metta_symbol(term_id).lower()
 
             # 1. is_a -> SortFact (taxonomic_kind)
             for parent_id, parent_name in term.get("is_a_details", []):
                 parent_sym = safe_metta_symbol(parent_name).lower()
                 if not parent_sym or parent_sym == "c_empty":
                     continue
-                edge_id = stable_evidence_id("sort", "gene_ontology", concept, parent_sym)
+                edge_id = stable_evidence_id(
+                    "sort", "gene_ontology", term_id, parent_id, concept, parent_sym
+                )
                 prov = Provenance(
                     source="gene_ontology",
                     source_record_id=f"{term_id}_is_a_{parent_id}",
@@ -295,7 +304,9 @@ class GeneOntologyAdapter(BaseSourceAdapter):
                 if rel_type == "part_of":
                     persp = Perspective.STRUCTURAL_COMPOSITION
                     predicate_expr = f"(part_of {concept} {target_sym})"
-                    edge_id = stable_evidence_id("predicate", "gene_ontology", concept, "part_of", target_sym)
+                    edge_id = stable_evidence_id(
+                        "predicate", "gene_ontology", term_id, target_id, concept, "part_of", target_sym
+                    )
                     yield PredicateFact(
                         evidence_id=edge_id,
                         edge_id=edge_id,
@@ -309,7 +320,9 @@ class GeneOntologyAdapter(BaseSourceAdapter):
                     persp = Perspective.CAUSAL_PREREQUISITE
                     rel_sym = safe_metta_symbol(rel_type).lower()
                     predicate_expr = f"({rel_sym} {concept} {target_sym})"
-                    edge_id = stable_evidence_id("predicate", "gene_ontology", concept, rel_sym, target_sym)
+                    edge_id = stable_evidence_id(
+                        "predicate", "gene_ontology", term_id, target_id, concept, rel_sym, target_sym
+                    )
                     yield PredicateFact(
                         evidence_id=edge_id,
                         edge_id=edge_id,
@@ -323,7 +336,9 @@ class GeneOntologyAdapter(BaseSourceAdapter):
                     persp = Perspective.BEHAVIORAL_PROCESS
                     rel_sym = safe_metta_symbol(rel_type).lower()
                     predicate_expr = f"({rel_sym} {concept} {target_sym})"
-                    edge_id = stable_evidence_id("predicate", "gene_ontology", concept, rel_sym, target_sym)
+                    edge_id = stable_evidence_id(
+                        "predicate", "gene_ontology", term_id, target_id, concept, rel_sym, target_sym
+                    )
                     yield PredicateFact(
                         evidence_id=edge_id,
                         edge_id=edge_id,
@@ -341,18 +356,18 @@ class GeneOntologyAdapter(BaseSourceAdapter):
             # 3. Intrinsic PropertyFact & Possible Worlds
             if namespace == "biological_process":
                 persp = Perspective.BEHAVIORAL_PROCESS
-                prop_id = f"prop_{concept}_process"
+                prop_id = f"prop_{concept}_{term_tok}_process"
             elif namespace == "molecular_function":
                 persp = Perspective.FUNCTIONAL_USE
-                prop_id = f"prop_{concept}_function"
+                prop_id = f"prop_{concept}_{term_tok}_function"
             elif namespace == "cellular_component":
                 persp = Perspective.STRUCTURAL_COMPOSITION
-                prop_id = f"prop_{concept}_component"
+                prop_id = f"prop_{concept}_{term_tok}_component"
             else:
                 persp = Perspective.DESCRIPTIVE_PROPERTY
-                prop_id = f"prop_{concept}_property"
+                prop_id = f"prop_{concept}_{term_tok}_property"
 
-            p_edge = stable_evidence_id("property", "gene_ontology", concept, prop_id)
+            p_edge = stable_evidence_id("property", "gene_ontology", term_id, concept, prop_id)
             prov_prop = Provenance(
                 source="gene_ontology",
                 source_record_id=f"{term_id}_prop",

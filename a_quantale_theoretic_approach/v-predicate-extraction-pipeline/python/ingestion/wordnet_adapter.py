@@ -126,6 +126,8 @@ class WordNetAdapter(BaseSourceAdapter):
         concepts: Optional[Iterable[str]] = None,
         cache_dir: Optional[Path] = None,
         fixture_path: Optional[Path] = None,
+        source_uri: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
     ) -> None:
         self.max_props_per_concept = max_props_per_concept
         self.max_worlds_per_prop = max_worlds_per_prop
@@ -145,9 +147,16 @@ class WordNetAdapter(BaseSourceAdapter):
         self.source_name = "wordnet"
         self.version = "3.0"
         self.license = "WordNet-3.0"
-        self.expected_sha256 = "cbda5ea6eef7f36a97a43d4a75f85e07fccbb4f23657d27b4ccbc93e2646ab59"
+        self.expected_sha256 = (
+            expected_sha256
+            if expected_sha256 is not None
+            else "cbda5ea6eef7f36a97a43d4a75f85e07fccbb4f23657d27b4ccbc93e2646ab59"
+        )
         self.transformation = "wordnet_adapter_v1"
-        self.source_uri = "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/wordnet.zip"
+        self.source_uri = (
+            source_uri
+            or "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/wordnet.zip"
+        )
         self.target_filename = "wordnet.zip"
         self._corpus_mode: Optional[str] = None
         self._wn: Any = None
@@ -287,16 +296,21 @@ class WordNetAdapter(BaseSourceAdapter):
     def _emit_synset_facts(self, syn: Any, prov_source_uri: str) -> Iterator[FactRecord]:
         """Emit typed V-predicate facts for a single NLTK Synset."""
         c_sym = safe_metta_symbol(syn.lemmas()[0].name())
-        if not c_sym:
+        if not c_sym or c_sym == "c_empty":
             return
+        syn_id = safe_metta_symbol(syn.name()).lower()
 
         # 1. Hypernyms -> SortFact (taxonomic_kind)
-        for h in syn.hypernyms()[: self.max_props_per_concept]:
+        hypernyms = sorted(syn.hypernyms(), key=lambda s: s.name())
+        for h in hypernyms[: self.max_props_per_concept]:
             h_sym = safe_metta_symbol(h.lemmas()[0].name())
-            edge_id = stable_evidence_id("sort", "wordnet", c_sym, h_sym)
+            if not h_sym or h_sym == "c_empty":
+                continue
+            h_syn_id = safe_metta_symbol(h.name()).lower()
+            edge_id = stable_evidence_id("sort", "wordnet", syn_id, h_syn_id, c_sym, h_sym)
             prov = Provenance(
                 source="wordnet",
-                source_record_id=f"{c_sym}_{h_sym}",
+                source_record_id=f"{syn_id}_{h_syn_id}",
                 source_uri=prov_source_uri,
                 source_version=self.version,
                 license=self.license,
@@ -314,12 +328,16 @@ class WordNetAdapter(BaseSourceAdapter):
             )
 
         # 2. Meronyms -> PredicateFact (structural_composition)
-        for m in syn.part_meronyms()[: self.max_props_per_concept]:
+        part_meronyms = sorted(syn.part_meronyms(), key=lambda s: s.name())
+        for m in part_meronyms[: self.max_props_per_concept]:
             m_sym = safe_metta_symbol(m.lemmas()[0].name())
-            edge_id = stable_evidence_id("predicate", "wordnet", c_sym, "part_of", m_sym)
+            if not m_sym or m_sym == "c_empty":
+                continue
+            m_syn_id = safe_metta_symbol(m.name()).lower()
+            edge_id = stable_evidence_id("predicate", "wordnet", syn_id, m_syn_id, c_sym, "part_of", m_sym)
             prov = Provenance(
                 source="wordnet",
-                source_record_id=f"{c_sym}_part_{m_sym}",
+                source_record_id=f"{syn_id}_part_{m_syn_id}",
                 source_uri=prov_source_uri,
                 source_version=self.version,
                 license=self.license,
@@ -337,20 +355,23 @@ class WordNetAdapter(BaseSourceAdapter):
             )
 
         # 3. Functional properties and worlds
-        hyponyms = syn.hyponyms()
-        source_worlds = [
-            safe_metta_symbol(hyp.lemmas()[0].name())
-            for hyp in hyponyms[: self.max_worlds_per_prop]
-        ]
+        hyponyms = sorted(syn.hyponyms(), key=lambda s: s.name())
+        source_worlds = list(
+            dict.fromkeys(
+                safe_metta_symbol(hyp.lemmas()[0].name())
+                for hyp in hyponyms[: self.max_worlds_per_prop]
+                if safe_metta_symbol(hyp.lemmas()[0].name()) != "c_empty"
+            )
+        )
         gloss_words = re.findall(r"\b[A-Za-z]{4,}\b", syn.definition())
-        heuristic_props = [safe_metta_symbol(gw) for gw in gloss_words[:3]]
+        heuristic_props = list(dict.fromkeys(safe_metta_symbol(gw) for gw in gloss_words))[:3]
 
         for prop in heuristic_props:
-            prop_id = stable_evidence_id("prop", "wordnet", c_sym, prop)
-            edge_id = stable_evidence_id("property", "wordnet", c_sym, prop)
+            prop_id = stable_evidence_id("prop", "wordnet", syn_id, c_sym, prop)
+            edge_id = stable_evidence_id("property", "wordnet", syn_id, c_sym, prop)
             prov = Provenance(
                 source="wordnet",
-                source_record_id=f"{c_sym}_{prop}",
+                source_record_id=f"{syn_id}_{prop}",
                 source_uri=prov_source_uri,
                 source_version=self.version,
                 license=self.license,
@@ -369,7 +390,7 @@ class WordNetAdapter(BaseSourceAdapter):
             )
 
             for sw in source_worlds:
-                w_edge = stable_evidence_id("world", "wordnet", prop_id, sw)
+                w_edge = stable_evidence_id("world", "wordnet", "asserted", prop_id, sw)
                 w_prov = Provenance(
                     source="wordnet",
                     source_record_id=f"{prop_id}_{sw}",
@@ -391,7 +412,7 @@ class WordNetAdapter(BaseSourceAdapter):
 
             # Heuristic generated world
             h_world = f"{c_sym}_world"
-            h_edge = stable_evidence_id("world", "wordnet", prop_id, h_world)
+            h_edge = stable_evidence_id("world", "wordnet", "generated", prop_id, h_world)
             h_prov = Provenance(
                 source="wordnet",
                 source_record_id=f"{prop_id}_{h_world}",
@@ -537,6 +558,8 @@ class WordNetAdapter(BaseSourceAdapter):
         concepts: Optional[Iterable[str]] = None,
     ) -> Iterator[FactRecord]:
         """Stream canonical typed V-predicate fact records under v-predicate/1."""
+        if limit is not None and limit <= 0:
+            return
         if self._corpus_mode == "production" and self._wn is None:
             raise SourceAcquisitionError("WordNet production corpus reader is not initialized")
         if self.last_artifact is None:

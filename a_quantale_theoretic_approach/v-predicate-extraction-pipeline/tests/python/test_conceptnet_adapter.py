@@ -338,6 +338,87 @@ class ConceptNetAdapterTests(unittest.TestCase):
         self.assertEqual(_sanitize_symbol("personal computer"), "personal_computer")
         self.assertEqual(_sanitize_symbol(""), "unknown")
 
+    def test_lazy_json_filtering_skips_parse_edge_weight_and_matches_raw_entries(self) -> None:
+        rows = [
+            # 1. Non-English (/c/fr/...) with invalid/malformed JSON metadata (must be skipped before JSON parse)
+            "/a/[/r/IsA/,/c/fr/the/,/c/fr/boisson/]\t/r/IsA\t/c/fr/the\t/c/fr/boisson\t{not-valid-json!!!\n",
+            # 2. Empty concept URI (/c/en/) with malformed metadata
+            "/a/[/r/IsA/,/c/en//,/c/en/drink/]\t/r/IsA\t/c/en/\t/c/en/drink\t{weird_empty_uri\n",
+            # 3. Unmapped relation (/r/RelatedTo) on seed concept with malformed metadata
+            "/a/[/r/RelatedTo/,/c/en/tea/,/c/en/cup/]\t/r/RelatedTo\t/c/en/tea\t/c/en/cup\tnot_json_or_float\n",
+            # 4. Non-seed English concept (/c/en/coffee) with valid JSON metadata
+            "/a/[/r/IsA/,/c/en/coffee/,/c/en/beverage/]\t/r/IsA\t/c/en/coffee\t/c/en/beverage\t{\"weight\": 4.0}\n",
+            # 5. Valid mapped /c/en/tea assertions
+            "/a/[/r/IsA/,/c/en/tea/,/c/en/beverage/]\t/r/IsA\t/c/en/tea\t/c/en/beverage\t{\"weight\": 3.5}\n",
+            "/a/[/r/UsedFor/,/c/en/tea/,/c/en/drinking/]\t/r/UsedFor\t/c/en/tea\t/c/en/drinking\t{\"weight\": 2.0}\n",
+            "/a/[/r/HasProperty/,/c/en/tea/,/c/en/warm/]\t/r/HasProperty\t/c/en/tea\t/c/en/warm\t{\"weight\": 2.5}\n",
+        ]
+        gz_bytes = gzip.compress("".join(rows).encode("utf-8"))
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            gz_path = Path(tmp_dir) / "conceptnet-assertions-5.7.0.csv.gz"
+            gz_path.write_bytes(gz_bytes)
+
+            artifact = SourceArtifact(
+                local_path=gz_path,
+                source_uri="mock://conceptnet-lazy-test",
+                source_version="5.7.0",
+                license="CC-BY-SA-4.0",
+                retrieval_time="2026-01-01T00:00:00Z",
+                byte_size=len(gz_bytes),
+                sha256_checksum="c" * 64,
+                provenance_type=ProvenanceType.CACHED,
+            )
+
+            lazy_adapter = ConceptNetAdapter(cache_dir=Path(tmp_dir))
+            lazy_adapter.last_artifact = artifact
+
+            with patch.object(
+                lazy_adapter,
+                "_parse_edge_weight",
+                wraps=lazy_adapter._parse_edge_weight,
+            ) as parse_spy:
+                lazy_facts = list(lazy_adapter.stream_facts(concepts={"tea"}))
+
+            self.assertEqual(len(lazy_facts), 3)
+            self.assertEqual(parse_spy.call_count, 3)
+            called_meta_args = [call.args[0] for call in parse_spy.call_args_list]
+            self.assertEqual(
+                called_meta_args,
+                ['{"weight": 3.5}', '{"weight": 2.0}', '{"weight": 2.5}'],
+            )
+
+            # Verify identical FactRecords and evidence_ids when weights come eagerly from _stream_raw_entries()
+            raw_entries = list(lazy_adapter._stream_raw_entries(gz_path))
+            self.assertEqual(len(raw_entries), 7)
+
+            eager_adapter = ConceptNetAdapter(cache_dir=Path(tmp_dir))
+            eager_adapter.last_artifact = artifact
+            with patch.object(
+                eager_adapter,
+                "_stream_raw_lines",
+                return_value=iter(raw_entries),
+            ):
+                eager_facts = list(eager_adapter.stream_facts(concepts={"tea"}))
+
+            self.assertEqual(lazy_facts, eager_facts)
+            self.assertEqual(
+                [f.evidence_id for f in lazy_facts],
+                [f.evidence_id for f in eager_facts],
+            )
+            self.assertEqual(
+                [f.to_metta() for f in lazy_facts],
+                [f.to_metta() for f in eager_facts],
+            )
+
+            tea_mapped_entries = [
+                (rel, s, e, w)
+                for rel, s, e, w in raw_entries
+                if s == "/c/en/tea" and rel in {"/r/IsA", "/r/UsedFor", "/r/HasProperty"}
+            ]
+            self.assertEqual(len(tea_mapped_entries), len(lazy_facts))
+            validate_record_set(lazy_facts)
+
 
 if __name__ == "__main__":
     unittest.main()

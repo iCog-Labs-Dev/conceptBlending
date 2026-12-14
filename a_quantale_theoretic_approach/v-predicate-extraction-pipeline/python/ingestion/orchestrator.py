@@ -17,6 +17,7 @@ from typing import (
     Dict,
     Iterable,
     List,
+    Mapping,
     Optional,
     Union,
     cast,
@@ -408,6 +409,7 @@ class MultiSourceOrchestrator:
         output_format: str = "all",
         dry_run: bool = False,
         generation: Optional[str] = None,
+        source_limits: Optional[Mapping[str, Optional[int]]] = None,
     ) -> IngestionSummary:
         """Execute clean-slate streaming ingestion and atomic versioned generation publication."""
         valid_formats = {"all", "metta", "jsonl"}
@@ -498,12 +500,17 @@ class MultiSourceOrchestrator:
                 src_pw = 0
                 src_jsonl = 0
                 src_facts_count = 0
+                effective_limit = (
+                    source_limits.get(src_key, limit_per_source)
+                    if source_limits is not None
+                    else limit_per_source
+                )
 
                 supports_canonical_stream = (
                     type(adapter).stream_facts is not BaseSourceAdapter.stream_facts
                 )
                 if supports_canonical_stream:
-                    for fact in adapter.stream_facts(limit=limit_per_source):
+                    for fact in adapter.stream_facts(limit=effective_limit):
                         src_raw += 1
                         total_raw += 1
                         if not validator.validate_record(fact, expected_source=src_key):
@@ -555,7 +562,7 @@ class MultiSourceOrchestrator:
                         Callable[[Any], Iterable[Any]], transform_to_property_world
                     )
 
-                    for raw in adapter.extract_raw_records(limit=limit_per_source):
+                    for raw in adapter.extract_raw_records(limit=effective_limit):
                         src_raw += 1
                         total_raw += 1
                         norm = normalize(raw)
@@ -597,11 +604,22 @@ class MultiSourceOrchestrator:
                             for s in self.sinks:
                                 s.write_fact(fact)
 
-                version = getattr(adapter, "version", "unknown")
-                license_str = getattr(adapter, "license", "unknown")
-                uri = getattr(adapter, "source_uri", str(resolved_file))
-
                 last_art = getattr(adapter, "last_artifact", None)
+                version = (
+                    last_art.source_version
+                    if last_art is not None and getattr(last_art, "source_version", "")
+                    else getattr(adapter, "version", "unknown")
+                )
+                license_str = (
+                    last_art.license
+                    if last_art is not None and getattr(last_art, "license", "")
+                    else getattr(adapter, "license", "unknown")
+                )
+                uri = (
+                    last_art.source_uri
+                    if last_art is not None and getattr(last_art, "source_uri", "")
+                    else getattr(adapter, "source_uri", str(resolved_file))
+                )
                 art_dict = (
                     last_art.to_dict()
                     if last_art is not None and hasattr(last_art, "to_dict")
