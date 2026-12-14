@@ -1,5 +1,6 @@
 """Explicit PathMap checkpoints for caller-owned observation/aggregate spaces."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +13,21 @@ OBSERVATION_HEADS = {"HabitObservation", "ObservationPerspective", "ObservationS
                      "ObservedConcept", "ObservedRelation"}
 AGGREGATE_HEADS = {"PerspectiveObservationCount", "PerspectiveConceptCount",
                    "PerspectivePairCount", "PerspectiveRelationCount"}
+
+
+def entry_checkpoint():
+    return os.environ.get("HABIT_CHECKPOINT", str(ROOT / "habit_memory/.cache/habits.paths"))
+
+
+def checkpoint_exists(path):
+    return "Present" if Path(str(path)).exists() else "Missing"
+
+
+def entry_execution():
+    value = os.environ.get("HABIT_EXECUTION", "demo-run-1")
+    if not re.fullmatch(r"[a-z][A-Za-z0-9_-]*", value):
+        raise ValueError("HABIT_EXECUTION must be a symbolic execution ID")
+    return value
 
 
 def _binary():

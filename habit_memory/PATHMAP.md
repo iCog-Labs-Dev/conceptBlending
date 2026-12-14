@@ -31,6 +31,43 @@ Rust installation can use the same pinned manifest. Generated binaries are ignor
 
 ## PeTTa use
 
+### Runnable entry point
+
+From the repository root, after building the snapshot binary:
+
+```sh
+sh PeTTa/run.sh habit_memory/checkpoint_main.metta
+```
+
+This separate entry point leaves the original `main.metta` demo unchanged. It
+creates fresh runtime spaces, loads an existing checkpoint or starts empty,
+records the explicitly configured selected event, refreshes aggregates, and
+saves only after an accepted `Stored` or `Duplicate` result. Its output reports
+startup, update, and save status. Corrupt/unreadable checkpoints fail rather
+than being silently replaced.
+
+The default checkpoint is `habit_memory/.cache/habits.paths`. Override it and
+the execution identity with:
+
+```sh
+HABIT_CHECKPOINT=/tmp/my-habits.paths HABIT_EXECUTION=experiment-1 sh PeTTa/run.sh habit_memory/checkpoint_main.metta
+```
+
+The example event is `(knife cutting)` under `functional`, with `UsedFor`.
+Edit the `selected-*` definitions to change it. A stable execution/selection ID
+is a replay; changing the execution ID represents independent evidence. Do not
+generate a new execution ID when retrying an interrupted execution.
+
+The reusable `run-habit-checkpoint-session!` in `checkpoint_session.metta`
+accepts a path, fresh observation/aggregate spaces, configuration, execution ID,
+selection ID, perspective, properties, and relations. Invalid/conflicting
+updates return `CheckpointNotSaved`. This entry point records an already-selected
+event; it does not run hybrid search or select a winner.
+
+```sh
+python3 -B -m unittest habit_memory.tests.test_checkpoint_entry -v
+```
+
 Load the existing observation/aggregate modules and these two bridge modules
 once (use paths relative to your main script):
 
