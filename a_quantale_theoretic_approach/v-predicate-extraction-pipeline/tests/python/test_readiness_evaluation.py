@@ -6,7 +6,9 @@ import gc
 import json
 import os
 from pathlib import Path
+import re
 import resource
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,7 +22,12 @@ if str(PIPELINE_ROOT / "python") not in sys.path:
 
 from ingestion.acquisition import ProvenanceType, SourceArtifact
 from ingestion.base_adapter import BaseSourceAdapter
+from ingestion.chebi_adapter import ChebiAdapter
+from ingestion.conceptnet_adapter import ConceptNetAdapter
+from ingestion.go_adapter import GeneOntologyAdapter
+from ingestion.openmath_adapter import OpenMathAdapter
 from ingestion.orchestrator import MultiSourceOrchestrator
+from ingestion.quality import _file_sha256
 from ingestion.readiness import (
     DEFAULT_FIVE_SOURCE_PROBES,
     READINESS_REPORT_VERSION,
@@ -30,6 +37,7 @@ from ingestion.readiness import (
     evaluate_readiness,
     load_pinned_sources,
 )
+from ingestion.wordnet_adapter import WordNetAdapter
 from v_predicate_contract import (
     CONTRACT_VERSION,
     PERSPECTIVE_ROLES,
@@ -166,6 +174,98 @@ class _AllKindsReadinessAdapter(BaseSourceAdapter):
                 yield rec
 
 
+class _SimulatedLiveFixtureAdapter(BaseSourceAdapter):
+    """Wraps a real fixture-backed adapter while emitting DOWNLOADED/CACHED artifact provenance."""
+
+    def __init__(
+        self,
+        inner: BaseSourceAdapter,
+        *,
+        fixture_path: Path,
+        source_uri: str,
+        version: str,
+        license_str: str,
+        sha256_checksum: str,
+    ) -> None:
+        self.inner = inner
+        self.source_name = inner.source_name
+        self.fixture_path = fixture_path.resolve()
+        self.source_uri = source_uri
+        self.version = version
+        self.license = license_str
+        self.sha256_checksum = sha256_checksum
+        self._calls = 0
+        self.last_artifact: SourceArtifact | None = None
+
+    def fetch_artifact(
+        self,
+        download: bool = False,
+        cache_dir: Path | None = None,
+        force_refresh: bool = False,
+    ) -> SourceArtifact:
+        self._calls += 1
+        if download:
+            ptype = ProvenanceType.DOWNLOADED if self._calls == 1 else ProvenanceType.CACHED
+        else:
+            ptype = ProvenanceType.FIXTURE
+        art = SourceArtifact(
+            local_path=self.fixture_path,
+            source_uri=self.source_uri,
+            source_version=self.version,
+            license=self.license,
+            retrieval_time="2026-01-01T00:00:00Z",
+            byte_size=self.fixture_path.stat().st_size,
+            sha256_checksum=self.sha256_checksum,
+            provenance_type=ptype,
+        )
+        self.last_artifact = art
+        return art
+
+    def fetch(self, download: bool = False, cache_dir: Path | None = None) -> Path:
+        return self.fetch_artifact(download=download, cache_dir=cache_dir).local_path
+
+    def stream_facts(self, limit: int | None = None):
+        return self.inner.stream_facts(limit=limit)
+
+
+def _build_simulated_live_five_source_env(
+    tmp_dir: Path,
+    *,
+    wordnet_full_traversal: bool = False,
+) -> tuple[list[BaseSourceAdapter], Path, dict[str, dict[str, Any]]]:
+    """Create deterministic 5-source live-provenance adapters and a matching pins JSON file."""
+    base_pins = load_pinned_sources(PIPELINE_ROOT / "benchmarks" / "pinned_sources.json")
+    custom_pins: dict[str, dict[str, Any]] = {}
+    adapters_by_key: dict[str, BaseSourceAdapter] = {
+        "wordnet": WordNetAdapter(full_traversal=wordnet_full_traversal),
+        "gene_ontology": GeneOntologyAdapter(),
+        "chebi": ChebiAdapter(),
+        "openmath": OpenMathAdapter(),
+        "conceptnet": ConceptNetAdapter(),
+    }
+    wrapped: list[BaseSourceAdapter] = []
+    for src_key in ("wordnet", "gene_ontology", "chebi", "openmath", "conceptnet"):
+        pin = dict(base_pins[src_key])
+        fixture_rel = str(pin["fixture_path"])
+        fixture_path = (REPO_ROOT / fixture_rel).resolve()
+        fixture_sha = _file_sha256(fixture_path)
+        pin["production_sha256"] = fixture_sha
+        custom_pins[src_key] = pin
+        wrapped.append(
+            _SimulatedLiveFixtureAdapter(
+                adapters_by_key[src_key],
+                fixture_path=fixture_path,
+                source_uri=str(pin["source_uri"]),
+                version=str(pin["version"]),
+                license_str=str(pin["license"]),
+                sha256_checksum=fixture_sha,
+            )
+        )
+    pins_file = tmp_dir / "simulated_live_pins.json"
+    pins_file.write_text(json.dumps({"sources": custom_pins}, indent=2), encoding="utf-8")
+    return wrapped, pins_file, custom_pins
+
+
 class TestReadinessEvaluation(unittest.TestCase):
     def test_five_source_readiness_determinism_and_schema(self) -> None:
         """Runs repeated 5-source readiness evaluation offline and verifies determinism, metrics, and manifests."""
@@ -180,8 +280,20 @@ class TestReadinessEvaluation(unittest.TestCase):
             self.assertEqual(report["report_version"], READINESS_REPORT_VERSION)
             self.assertEqual(report["contract_version"], CONTRACT_VERSION)
             self.assertEqual(report["status"], "PASSED")
-            self.assertTrue(report["integration_ready"])
+            self.assertFalse(report["integration_ready"])
             self.assertEqual(report["mode"], "fixture_baseline")
+            self.assertEqual(
+                report["scope"],
+                {
+                    "download": False,
+                    "five_canonical_sources": True,
+                    "unbounded": True,
+                    "wordnet_full_traversal": False,
+                    "required_probes": True,
+                    "pins_verified": True,
+                    "deterministic": True,
+                },
+            )
 
             # Repeated-run determinism across canonical outputs
             det = report["determinism"]
@@ -269,6 +381,210 @@ class TestReadinessEvaluation(unittest.TestCase):
                     download=False,
                     strict=True,
                 )
+
+    def test_readiness_classification_gates(self) -> None:
+        """Negative classification gates ensure non-full-scale runs never report integration_ready=True."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+
+            # a) Offline 5-source fixture run -> mode == "fixture_baseline", integration_ready is False
+            offline_rep = evaluate_readiness(
+                output_dir=tmp_root / "gate_a_offline",
+                download=False,
+                strict=True,
+            )
+            self.assertEqual(offline_rep["status"], "PASSED")
+            self.assertEqual(offline_rep["mode"], "fixture_baseline")
+            self.assertNotEqual(offline_rep["mode"], "full_scale_production")
+            self.assertFalse(offline_rep["integration_ready"])
+            self.assertFalse(offline_rep["scope"]["download"])
+
+            # b) Source-subset live run (fewer than 5 canonical sources) -> mode == "partial_production"
+            adapters_b, pins_b, _ = _build_simulated_live_five_source_env(
+                tmp_root, wordnet_full_traversal=True
+            )
+            go_probes = tuple(p for p in DEFAULT_FIVE_SOURCE_PROBES if p.source == "gene_ontology")
+            subset_rep = evaluate_readiness(
+                output_dir=tmp_root / "gate_b_subset",
+                sources=["gene_ontology"],
+                orchestrator=MultiSourceOrchestrator(adapters=adapters_b),
+                download=True,
+                wordnet_full_traversal=True,
+                pins_file=pins_b,
+                verify_pins=True,
+                probes=go_probes,
+                strict=True,
+            )
+            self.assertEqual(subset_rep["status"], "PASSED")
+            self.assertEqual(subset_rep["mode"], "partial_production")
+            self.assertNotEqual(subset_rep["mode"], "full_scale_production")
+            self.assertFalse(subset_rep["integration_ready"])
+            self.assertFalse(subset_rep["scope"]["five_canonical_sources"])
+
+            # c1) Bounded run via limit_per_source -> mode == "bounded_production"
+            adapters_c1, pins_c1, _ = _build_simulated_live_five_source_env(
+                tmp_root, wordnet_full_traversal=True
+            )
+            bounded_all_rep = evaluate_readiness(
+                output_dir=tmp_root / "gate_c1_limit",
+                orchestrator=MultiSourceOrchestrator(adapters=adapters_c1),
+                download=True,
+                limit_per_source=10,
+                wordnet_full_traversal=True,
+                pins_file=pins_c1,
+                verify_pins=True,
+                probes=(),
+                strict=True,
+            )
+            self.assertEqual(bounded_all_rep["status"], "PASSED")
+            self.assertEqual(bounded_all_rep["mode"], "bounded_production")
+            self.assertNotEqual(bounded_all_rep["mode"], "full_scale_production")
+            self.assertFalse(bounded_all_rep["integration_ready"])
+            self.assertFalse(bounded_all_rep["scope"]["unbounded"])
+
+            # c2) Bounded run via conceptnet_limit -> mode == "bounded_production"
+            adapters_c2, pins_c2, _ = _build_simulated_live_five_source_env(
+                tmp_root, wordnet_full_traversal=True
+            )
+            bounded_cn_rep = evaluate_readiness(
+                output_dir=tmp_root / "gate_c2_cn_limit",
+                orchestrator=MultiSourceOrchestrator(adapters=adapters_c2),
+                download=True,
+                conceptnet_limit=10,
+                wordnet_full_traversal=True,
+                pins_file=pins_c2,
+                verify_pins=True,
+                probes=DEFAULT_FIVE_SOURCE_PROBES,
+                strict=True,
+            )
+            self.assertEqual(bounded_cn_rep["status"], "PASSED")
+            self.assertEqual(bounded_cn_rep["mode"], "bounded_production")
+            self.assertNotEqual(bounded_cn_rep["mode"], "full_scale_production")
+            self.assertFalse(bounded_cn_rep["integration_ready"])
+            self.assertFalse(bounded_cn_rep["scope"]["unbounded"])
+
+            # d) Non-full-traversal WordNet live run -> mode == "partial_production"
+            adapters_d, pins_d, _ = _build_simulated_live_five_source_env(
+                tmp_root, wordnet_full_traversal=False
+            )
+            no_full_wn_rep = evaluate_readiness(
+                output_dir=tmp_root / "gate_d_no_full_wn",
+                orchestrator=MultiSourceOrchestrator(adapters=adapters_d),
+                download=True,
+                limit_per_source=None,
+                conceptnet_limit=None,
+                wordnet_full_traversal=False,
+                pins_file=pins_d,
+                verify_pins=True,
+                probes=DEFAULT_FIVE_SOURCE_PROBES,
+                strict=True,
+            )
+            self.assertEqual(no_full_wn_rep["status"], "PASSED")
+            self.assertEqual(no_full_wn_rep["mode"], "partial_production")
+            self.assertNotEqual(no_full_wn_rep["mode"], "full_scale_production")
+            self.assertFalse(no_full_wn_rep["integration_ready"])
+            self.assertFalse(no_full_wn_rep["scope"]["wordnet_full_traversal"])
+
+            # e) Unpinned verification -> mode == "partial_production"
+            adapters_e, _, _ = _build_simulated_live_five_source_env(
+                tmp_root, wordnet_full_traversal=True
+            )
+            unpinned_rep = evaluate_readiness(
+                output_dir=tmp_root / "gate_e_unpinned",
+                orchestrator=MultiSourceOrchestrator(adapters=adapters_e),
+                download=True,
+                limit_per_source=None,
+                conceptnet_limit=None,
+                wordnet_full_traversal=True,
+                verify_pins=False,
+                probes=DEFAULT_FIVE_SOURCE_PROBES,
+                strict=True,
+            )
+            self.assertEqual(unpinned_rep["status"], "PASSED")
+            self.assertEqual(unpinned_rep["mode"], "partial_production")
+            self.assertNotEqual(unpinned_rep["mode"], "full_scale_production")
+            self.assertFalse(unpinned_rep["integration_ready"])
+            self.assertFalse(unpinned_rep["scope"]["pins_verified"])
+
+            # f1) Empty probes -> mode == "partial_production"
+            adapters_f1, pins_f1, _ = _build_simulated_live_five_source_env(
+                tmp_root, wordnet_full_traversal=True
+            )
+            empty_probes_rep = evaluate_readiness(
+                output_dir=tmp_root / "gate_f1_empty_probes",
+                orchestrator=MultiSourceOrchestrator(adapters=adapters_f1),
+                download=True,
+                limit_per_source=None,
+                conceptnet_limit=None,
+                wordnet_full_traversal=True,
+                pins_file=pins_f1,
+                verify_pins=True,
+                probes=(),
+                strict=True,
+            )
+            self.assertEqual(empty_probes_rep["status"], "PASSED")
+            self.assertEqual(empty_probes_rep["mode"], "partial_production")
+            self.assertNotEqual(empty_probes_rep["mode"], "full_scale_production")
+            self.assertFalse(empty_probes_rep["integration_ready"])
+            self.assertFalse(empty_probes_rep["scope"]["required_probes"])
+
+            # f2) Subset missing a required probe -> mode == "partial_production"
+            adapters_f2, pins_f2, _ = _build_simulated_live_five_source_env(
+                tmp_root, wordnet_full_traversal=True
+            )
+            partial_probes_rep = evaluate_readiness(
+                output_dir=tmp_root / "gate_f2_partial_probes",
+                orchestrator=MultiSourceOrchestrator(adapters=adapters_f2),
+                download=True,
+                limit_per_source=None,
+                conceptnet_limit=None,
+                wordnet_full_traversal=True,
+                pins_file=pins_f2,
+                verify_pins=True,
+                probes=DEFAULT_FIVE_SOURCE_PROBES[:-1],
+                strict=True,
+            )
+            self.assertEqual(partial_probes_rep["status"], "PASSED")
+            self.assertEqual(partial_probes_rep["mode"], "partial_production")
+            self.assertNotEqual(partial_probes_rep["mode"], "full_scale_production")
+            self.assertFalse(partial_probes_rep["integration_ready"])
+            self.assertFalse(partial_probes_rep["scope"]["required_probes"])
+
+    def test_readiness_full_scale_production_positive_gate(self) -> None:
+        """Full 5-source live-provenance unbounded run with full WordNet, pins, and all 13 probes is integration_ready."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            adapters, pins_file, _ = _build_simulated_live_five_source_env(
+                tmp_root, wordnet_full_traversal=True
+            )
+            report = evaluate_readiness(
+                output_dir=tmp_root / "full_scale_pos",
+                orchestrator=MultiSourceOrchestrator(adapters=adapters),
+                download=True,
+                limit_per_source=None,
+                conceptnet_limit=None,
+                wordnet_full_traversal=True,
+                pins_file=pins_file,
+                verify_pins=True,
+                probes=DEFAULT_FIVE_SOURCE_PROBES,
+                strict=True,
+            )
+            self.assertEqual(report["status"], "PASSED")
+            self.assertEqual(report["mode"], "full_scale_production")
+            self.assertTrue(report["integration_ready"])
+            self.assertTrue(report["determinism"]["verified"])
+            self.assertEqual(
+                report["scope"],
+                {
+                    "download": True,
+                    "five_canonical_sources": True,
+                    "unbounded": True,
+                    "wordnet_full_traversal": True,
+                    "required_probes": True,
+                    "pins_verified": True,
+                    "deterministic": True,
+                },
+            )
 
     def test_determinism_drift_and_fixture_fallback_fail_closed(self) -> None:
         """Blocks silent fixture fallback on download=True (HE-01) and non-deterministic repeat runs (HE-04)."""
@@ -490,11 +806,27 @@ class TestReadinessEvaluation(unittest.TestCase):
         """Loads benchmarks/pinned_sources.json and rejects hash/version/URI/license/missing-source failures (HE-04)."""
         pins_path = PIPELINE_ROOT / "benchmarks" / "pinned_sources.json"
         self.assertTrue(pins_path.is_file(), f"Missing pinned snapshot config: {pins_path}")
+        raw_pins_text = pins_path.read_text(encoding="utf-8")
+        self.assertNotIn("rolling-obo-data-version", raw_pins_text)
+        raw_pins_json = json.loads(raw_pins_text)
         pins = load_pinned_sources(pins_path)
         self.assertEqual(
             set(pins.keys()),
             {"wordnet", "gene_ontology", "chebi", "openmath", "conceptnet"},
         )
+        for src_key in ("wordnet", "gene_ontology", "chebi", "openmath", "conceptnet"):
+            raw_entry = raw_pins_json["sources"][src_key]
+            self.assertNotIn("rolling_release", raw_entry)
+            self.assertFalse(bool(raw_entry.get("rolling_release")))
+            self.assertNotEqual(raw_entry.get("version"), "rolling-obo-data-version")
+            self.assertTrue(str(raw_entry.get("version") or "").strip())
+            prod_sha = raw_entry.get("production_sha256")
+            self.assertIsInstance(prod_sha, str, f"{src_key} missing string production_sha256")
+            self.assertRegex(
+                prod_sha,
+                r"^[0-9a-f]{64}$",
+                f"{src_key} production_sha256 must be 64 lowercase hex chars",
+            )
         self.assertEqual(
             pins["wordnet"]["production_sha256"],
             "cbda5ea6eef7f36a97a43d4a75f85e07fccbb4f23657d27b4ccbc93e2646ab59",
@@ -623,6 +955,131 @@ class TestReadinessEvaluation(unittest.TestCase):
                     probes=(),
                     strict=True,
                 )
+
+            # 6. Concrete GO & ChEBI live-provenance (download=True) pin verification & mismatch fail-closed checks
+            for target_src in ("gene_ontology", "chebi"):
+                all_wrapped, valid_pins_file, base_custom_pins = _build_simulated_live_five_source_env(
+                    Path(tmp_dir)
+                )
+                target_adapter = next(a for a in all_wrapped if a.source_name == target_src)
+                src_probes = tuple(p for p in DEFAULT_FIVE_SOURCE_PROBES if p.source == target_src)
+
+                # Valid live-provenance pin passes
+                ok_rep = evaluate_readiness(
+                    output_dir=Path(tmp_dir) / f"live_ok_{target_src}",
+                    sources=[target_src],
+                    orchestrator=MultiSourceOrchestrator(adapters=[target_adapter]),
+                    download=True,
+                    pins_file=valid_pins_file,
+                    verify_pins=True,
+                    probes=src_probes,
+                    strict=True,
+                )
+                self.assertEqual(ok_rep["status"], "PASSED")
+                self.assertFalse(ok_rep["pin_verification"]["pin_mismatch_detected"])
+
+                # Version mismatch fails closed
+                bad_ver_map = {k: dict(v) for k, v in base_custom_pins.items()}
+                bad_ver_map[target_src]["version"] = "releases/1999-01-01"
+                bad_ver_path = Path(tmp_dir) / f"live_bad_ver_{target_src}.json"
+                bad_ver_path.write_text(json.dumps({"sources": bad_ver_map}), encoding="utf-8")
+                ver_fail_rep = evaluate_readiness(
+                    output_dir=Path(tmp_dir) / f"live_bad_ver_eval_{target_src}",
+                    sources=[target_src],
+                    orchestrator=MultiSourceOrchestrator(adapters=[target_adapter]),
+                    download=True,
+                    pins_file=bad_ver_path,
+                    verify_pins=True,
+                    probes=src_probes,
+                    strict=False,
+                )
+                self.assertEqual(ver_fail_rep["status"], "FAILED")
+                self.assertTrue(ver_fail_rep["pin_verification"]["pin_mismatch_detected"])
+                self.assertTrue(
+                    any("version mismatch" in msg.lower() for msg in ver_fail_rep["failures"]),
+                    f"Expected version mismatch for {target_src}, got {ver_fail_rep['failures']}",
+                )
+                with self.assertRaises(ReadinessEvaluationError):
+                    evaluate_readiness(
+                        output_dir=Path(tmp_dir) / f"live_bad_ver_strict_{target_src}",
+                        sources=[target_src],
+                        orchestrator=MultiSourceOrchestrator(adapters=[target_adapter]),
+                        download=True,
+                        pins_file=bad_ver_path,
+                        verify_pins=True,
+                        probes=src_probes,
+                        strict=True,
+                    )
+
+                # SHA-256 mismatch fails closed
+                bad_sha_map = {k: dict(v) for k, v in base_custom_pins.items()}
+                bad_sha_map[target_src]["production_sha256"] = "0" * 64
+                bad_sha_path = Path(tmp_dir) / f"live_bad_sha_{target_src}.json"
+                bad_sha_path.write_text(json.dumps({"sources": bad_sha_map}), encoding="utf-8")
+                sha_fail_rep = evaluate_readiness(
+                    output_dir=Path(tmp_dir) / f"live_bad_sha_eval_{target_src}",
+                    sources=[target_src],
+                    orchestrator=MultiSourceOrchestrator(adapters=[target_adapter]),
+                    download=True,
+                    pins_file=bad_sha_path,
+                    verify_pins=True,
+                    probes=src_probes,
+                    strict=False,
+                )
+                self.assertEqual(sha_fail_rep["status"], "FAILED")
+                self.assertTrue(sha_fail_rep["pin_verification"]["pin_mismatch_detected"])
+                self.assertTrue(
+                    any("sha-256 mismatch" in msg.lower() for msg in sha_fail_rep["failures"]),
+                    f"Expected SHA-256 mismatch for {target_src}, got {sha_fail_rep['failures']}",
+                )
+                with self.assertRaises(ReadinessEvaluationError):
+                    evaluate_readiness(
+                        output_dir=Path(tmp_dir) / f"live_bad_sha_strict_{target_src}",
+                        sources=[target_src],
+                        orchestrator=MultiSourceOrchestrator(adapters=[target_adapter]),
+                        download=True,
+                        pins_file=bad_sha_path,
+                        verify_pins=True,
+                        probes=src_probes,
+                        strict=True,
+                    )
+
+                # Null and missing production_sha256 fail closed
+                for null_case, null_val in (("null", None), ("missing", "")):
+                    null_sha_map = {k: dict(v) for k, v in base_custom_pins.items()}
+                    if null_val is None:
+                        null_sha_map[target_src]["production_sha256"] = None
+                    else:
+                        null_sha_map[target_src].pop("production_sha256", None)
+                    null_sha_path = Path(tmp_dir) / f"live_{null_case}_sha_{target_src}.json"
+                    null_sha_path.write_text(json.dumps({"sources": null_sha_map}), encoding="utf-8")
+                    null_rep = evaluate_readiness(
+                        output_dir=Path(tmp_dir) / f"live_{null_case}_eval_{target_src}",
+                        sources=[target_src],
+                        orchestrator=MultiSourceOrchestrator(adapters=[target_adapter]),
+                        download=True,
+                        pins_file=null_sha_path,
+                        verify_pins=True,
+                        probes=src_probes,
+                        strict=False,
+                    )
+                    self.assertEqual(null_rep["status"], "FAILED")
+                    self.assertTrue(null_rep["pin_verification"]["pin_mismatch_detected"])
+                    self.assertTrue(
+                        any("missing production_sha256" in msg.lower() for msg in null_rep["failures"]),
+                        f"Expected missing production_sha256 error for {target_src}/{null_case}, got {null_rep['failures']}",
+                    )
+                    with self.assertRaises(ReadinessEvaluationError):
+                        evaluate_readiness(
+                            output_dir=Path(tmp_dir) / f"live_{null_case}_strict_{target_src}",
+                            sources=[target_src],
+                            orchestrator=MultiSourceOrchestrator(adapters=[target_adapter]),
+                            download=True,
+                            pins_file=null_sha_path,
+                            verify_pins=True,
+                            probes=src_probes,
+                            strict=True,
+                        )
 
     def test_cross_perspective_join_and_corrupt_jsonl_fail_closed(self) -> None:
         """Joined structural<->spatial cross-perspective check rejects non-joined GO terms and corrupt JSONL."""
@@ -842,6 +1299,58 @@ class TestReadinessEvaluation(unittest.TestCase):
                 env=env,
             )
             self.assertNotEqual(fail_pin_res.returncode, 0)
+
+            # Default --output-dir for --evaluate-readiness must isolate to tempfile.gettempdir() and NOT create <cwd>/kb
+            default_cwd = Path(tmp_dir) / "readiness_default_cwd"
+            default_cwd.mkdir(parents=True, exist_ok=True)
+            isolated_env = dict(env)
+            isolated_env.pop("V_PREDICATE_OUTPUT_DIR", None)
+            default_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(cli_path),
+                    "--evaluate-readiness",
+                    "--sources",
+                    "all",
+                    "--limit",
+                    "40",
+                    "--pins-file",
+                    str(PIPELINE_ROOT / "benchmarks" / "pinned_sources.json"),
+                    "--no-verify-pins",
+                ],
+                cwd=str(default_cwd),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=isolated_env,
+            )
+            report_dir: Path | None = None
+            try:
+                self.assertEqual(
+                    default_res.returncode,
+                    0,
+                    f"CLI readiness default output_dir failed:\n{default_res.stderr}\n{default_res.stdout}",
+                )
+                self.assertFalse((default_cwd / "kb").exists())
+                report_line = next(
+                    (
+                        line.split("Readiness Report:", 1)[1].strip()
+                        for line in default_res.stdout.splitlines()
+                        if "Readiness Report:" in line
+                    ),
+                    "",
+                )
+                self.assertTrue(report_line, f"Missing Readiness Report line in stdout:\n{default_res.stdout}")
+                report_path = Path(report_line).resolve()
+                report_dir = report_path.parent
+                self.assertTrue(report_path.is_file())
+                self.assertTrue(
+                    report_dir.is_relative_to(Path(tempfile.gettempdir()).resolve()),
+                    f"Expected readiness report inside tempdir, got {report_path}",
+                )
+            finally:
+                if report_dir is not None and report_dir.exists():
+                    shutil.rmtree(report_dir, ignore_errors=True)
 
         full_wf = REPO_ROOT / ".github" / "workflows" / "full_scale_ingestion_readiness.yml"
         self.assertTrue(full_wf.is_file(), f"Missing full-data workflow: {full_wf}")
