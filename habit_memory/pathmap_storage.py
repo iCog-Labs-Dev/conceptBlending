@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT))
 from a_quantale_theoretic_approach.core_representation.sexpr import parse_s_expr, flatten_sexpr
 
 OBSERVATION_HEADS = {"HabitObservation", "ObservationPerspective", "ObservationSource",
-                     "ObservedConcept", "ObservedRelation"}
+                     "ObservedConcept", "ObservedRelation", "WikipediaSource"}
 AGGREGATE_HEADS = {"PerspectiveObservationCount", "PerspectiveConceptCount",
                    "PerspectivePairCount", "PerspectiveRelationCount"}
 

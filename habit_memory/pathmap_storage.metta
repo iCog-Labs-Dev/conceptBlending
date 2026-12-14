@@ -6,7 +6,8 @@
        (match $space (ObservationPerspective $id $p) (ObservationPerspective $id $p))
        (match $space (ObservationSource $id $s) (ObservationSource $id $s))
        (match $space (ObservedConcept $id $c) (ObservedConcept $id $c))
-       (match $space (ObservedRelation $id $a $r $b) (ObservedRelation $id $a $r $b)))))))
+       (match $space (ObservedRelation $id $a $r $b) (ObservedRelation $id $a $r $b))
+       (match $space (WikipediaSource $source $url $text) (WikipediaSource $source $url $text)))))))
 (= (save-habit-pathmap! $path $observations $aggregates)
    (sread (py-call (pathmap_storage.save $path
       (repr (habit-pathmap-observation-facts $observations))
