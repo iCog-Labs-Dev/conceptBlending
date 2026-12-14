@@ -92,7 +92,7 @@ jobs:
           test -s /tmp/full_scale_readiness/run_1/current/quality_report.json
           test -s /tmp/full_scale_readiness/run_1/current/run_manifest.json
 
-          python3 -c "import json; r=json.load(open('/tmp/full_scale_readiness/readiness_report.json')); assert r['status'] == 'PASSED', f'Readiness failed: {r.get(\"failures\")}'; assert r['determinism']['verified'] is True"
+          python3 -c "import json, os; r=json.load(open('/tmp/full_scale_readiness/readiness_report.json')); assert r['status'] == 'PASSED', f'Readiness failed: {r.get(\"failures\")}'; assert r['determinism']['verified'] is True; full = (os.environ.get('EVENT_NAME') != 'schedule' and not os.environ.get('INPUT_LIMIT_PER_SOURCE') and not os.environ.get('INPUT_CONCEPTNET_LIMIT') and os.environ.get('INPUT_FULL_WORDNET') == 'true'); assert (not full) or (r['mode'] == 'full_scale_production' and r['integration_ready'] is True), f'Expected full_scale_production integration_ready=True, got mode={r.get(\"mode\")}, integration_ready={r.get(\"integration_ready\")}'"
 
       - name: Collect Readiness Artifacts
         if: always()

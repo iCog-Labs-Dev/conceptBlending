@@ -437,17 +437,25 @@ def _verify_pinned_lineage(
                     errors.append(
                         f"Pinned license mismatch for '{src_key}': expected {expected_lic!r}, got {actual_lic!r}"
                     )
-                expected_ver = str(pin.get("version") or "")
-                is_rolling = bool(pin.get("rolling_release", False))
-                if is_rolling:
-                    if not actual_ver or actual_ver == "unknown":
-                        errors.append(
-                            f"Rolling source '{src_key}' failed to resolve concrete header version"
-                        )
-                elif expected_ver and actual_ver != expected_ver:
+                prod_ver = str(pin.get("version") or "").strip()
+                if not prod_ver or prod_ver in {"unknown", "rolling-obo-data-version"}:
                     errors.append(
-                        f"Pinned version mismatch for '{src_key}': expected {expected_ver!r}, got {actual_ver!r}"
+                        f"Source '{src_key}' is missing a concrete pinned version in pinned_sources"
                     )
+                else:
+                    expected_ver = (
+                        prod_ver
+                        if download
+                        else str(pin.get("fixture_version") or prod_ver).strip()
+                    )
+                    if not expected_ver or expected_ver in {"unknown", "rolling-obo-data-version"}:
+                        errors.append(
+                            f"Source '{src_key}' is missing a concrete pinned version in pinned_sources"
+                        )
+                    elif not actual_ver or actual_ver == "unknown" or actual_ver != expected_ver:
+                        errors.append(
+                            f"Pinned version mismatch for '{src_key}': expected {expected_ver!r}, got {actual_ver!r}"
+                        )
 
                 if not download and pin.get("fixture_byte_size") is not None:
                     exp_size = int(pin["fixture_byte_size"])
@@ -458,9 +466,9 @@ def _verify_pinned_lineage(
                         )
 
                 expected_sha = (
-                    str(pin.get("production_sha256") or "")
+                    str(pin.get("production_sha256") or "").strip()
                     if download
-                    else str(pin.get("fixture_sha256") or "")
+                    else str(pin.get("fixture_sha256") or "").strip()
                 )
                 if expected_sha:
                     if actual_sha == expected_sha:
@@ -471,13 +479,13 @@ def _verify_pinned_lineage(
                             f"Pinned SHA-256 mismatch for '{src_key}': "
                             f"expected {expected_sha[:12]}..., got {actual_sha[:12]}..."
                         )
-                elif download and not is_rolling:
-                    pin_status = "UNPINNED_IMMUTABLE"
+                elif download:
+                    pin_status = "UNPINNED_PRODUCTION"
                     errors.append(
-                        f"Immutable production source '{src_key}' is missing production_sha256 in pinned_sources"
+                        f"Production source '{src_key}' is missing production_sha256 in pinned_sources"
                     )
                 else:
-                    pin_status = "VERIFIED_ROLLING_HEADER" if is_rolling else "VERIFIED"
+                    pin_status = "VERIFIED"
 
         checked_sources[src_key] = {
             "provenance_type": prov_type,
@@ -506,12 +514,33 @@ def _format_summary_markdown(report: Mapping[str, Any]) -> str:
         f"- **Status**: **{report['status']}**",
         f"- **Integration Ready**: `{report['integration_ready']}`",
         f"- **Mode**: `{report['mode']}`",
-        "",
-        "## Runs & Determinism",
-        "",
-        "| Metric | Run 1 | Run 2 |",
-        "| :--- | :--- | :--- |",
     ]
+    scope = report.get("scope", {})
+    if isinstance(scope, Mapping) and scope:
+        lines.extend(
+            [
+                "",
+                "## Scope & Integration-Ready Gates",
+                "",
+                f"- **Integration Ready**: `{report['integration_ready']}`",
+                f"- **Download (Production)**: `{scope.get('download')}`",
+                f"- **Five Canonical Sources**: `{scope.get('five_canonical_sources')}`",
+                f"- **Unbounded Limits**: `{scope.get('unbounded')}`",
+                f"- **WordNet Full Traversal**: `{scope.get('wordnet_full_traversal')}`",
+                f"- **Required Probes Passed**: `{scope.get('required_probes')}`",
+                f"- **Pins Verified**: `{scope.get('pins_verified')}`",
+                f"- **Deterministic**: `{scope.get('deterministic')}`",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "## Runs & Determinism",
+            "",
+            "| Metric | Run 1 | Run 2 |",
+            "| :--- | :--- | :--- |",
+        ]
+    )
     r1 = report["runs"]["run_1"]
     r2 = report["runs"]["run_2"]
     lines.extend(
@@ -955,20 +984,50 @@ def evaluate_readiness(
                 "Cross-perspective validation missing genuine structural_composition->spatial_context mapping"
             )
 
-    if download and limit_per_source is None and conceptnet_limit is None:
-        mode = "full_scale_production"
-    elif download:
-        mode = "bounded_production"
-    else:
+    required_probe_ids = {p.probe_id for p in DEFAULT_FIVE_SOURCE_PROBES}
+    actual_probe_ids = {p.probe_id for p in probes}
+    has_required_probes = required_probe_ids.issubset(actual_probe_ids) and bool(domain_checks["all_passed"])
+    is_five_canonical_sources = set(expected_sources) == set(_CANONICAL_FIVE_SOURCES)
+    is_unbounded = (
+        (limit_per_source is None)
+        and (conceptnet_limit is None)
+        and bool(wordnet_full_traversal)
+    )
+    pins_verified = bool(verify_pins) and not bool(pin_verification.get("pin_mismatch_detected", True))
+    full_scale_eligible = (
+        bool(download)
+        and is_five_canonical_sources
+        and is_unbounded
+        and has_required_probes
+        and pins_verified
+    )
+
+    if not download:
         mode = "fixture_baseline"
+    elif limit_per_source is not None or conceptnet_limit is not None:
+        mode = "bounded_production"
+    elif full_scale_eligible:
+        mode = "full_scale_production"
+    else:
+        mode = "partial_production"
 
     status = "PASSED" if not failures else "FAILED"
+    integration_ready = (status == "PASSED") and full_scale_eligible and bool(det_verified)
     report: Dict[str, Any] = {
         "report_version": READINESS_REPORT_VERSION,
         "contract_version": CONTRACT_VERSION,
         "status": status,
-        "integration_ready": status == "PASSED" and limit_per_source is None and conceptnet_limit is None,
+        "integration_ready": integration_ready,
         "mode": mode,
+        "scope": {
+            "download": bool(download),
+            "five_canonical_sources": is_five_canonical_sources,
+            "unbounded": limit_per_source is None and conceptnet_limit is None,
+            "wordnet_full_traversal": bool(wordnet_full_traversal),
+            "required_probes": has_required_probes,
+            "pins_verified": pins_verified,
+            "deterministic": bool(det_verified),
+        },
         "runs": {
             "run_1": run1_payload,
             "run_2": run2_payload,

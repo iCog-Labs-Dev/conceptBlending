@@ -7,7 +7,7 @@ import json
 import logging
 from pathlib import Path
 import re
-from typing import Iterator, Optional, Set, Tuple
+from typing import Any, Iterable, Iterator, Optional, Set, Tuple, Union
 import zlib
 
 from .acquisition import (
@@ -145,42 +145,50 @@ class ConceptNetAdapter(BaseSourceAdapter):
         """Locate or retrieve raw ConceptNet file path (backward compatible wrapper)."""
         return self.fetch_artifact(download=download, cache_dir=cache_dir).local_path
 
-    def _stream_raw_entries(self, source_file: Path) -> Iterator[Tuple[str, str, str, float]]:
-        """Stream raw (rel_raw, start_raw, end_raw, weight) tuples from source file."""
+    @staticmethod
+    def _parse_edge_weight(meta_raw: Any) -> float:
+        """Parse ConceptNet edge metadata JSON/scalar into a numeric weight."""
+        if isinstance(meta_raw, (int, float)) and not isinstance(meta_raw, bool):
+            return float(meta_raw)
+        if not meta_raw:
+            return 1.0
+        try:
+            meta = json.loads(meta_raw)
+            if isinstance(meta, dict):
+                return float(meta.get("weight", 1.0))
+            if isinstance(meta, (int, float)) and not isinstance(meta, bool):
+                return float(meta)
+        except Exception:
+            try:
+                return float(meta_raw)
+            except Exception:
+                return 1.0
+        return 1.0
+
+    @staticmethod
+    def _iter_tsv_raw_lines(lines: Iterable[str]) -> Iterator[Tuple[str, str, str, str]]:
+        """Yield raw (rel_raw, start_raw, end_raw, meta_raw) fields from TSV assertion lines."""
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 4:
+                continue
+            meta_raw = parts[4] if len(parts) > 4 else "{}"
+            yield parts[1], parts[2], parts[3], meta_raw
+
+    def _stream_raw_lines(
+        self, source_file: Path
+    ) -> Iterator[Tuple[str, str, str, Union[str, float]]]:
+        """Stream raw (rel_raw, start_raw, end_raw, meta_raw_or_weight) lazily without eager JSON parsing."""
         if str(source_file).endswith(".gz"):
             try:
                 with gzip.open(source_file, "rt", encoding="utf-8", errors="replace") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line or line.startswith("#"):
-                            continue
-                        parts = line.split("\t")
-                        if len(parts) < 4:
-                            continue
-                        rel_raw = parts[1]
-                        start_raw = parts[2]
-                        end_raw = parts[3]
-                        meta_raw = parts[4] if len(parts) > 4 else "{}"
-
-                        weight = 1.0
-                        if meta_raw:
-                            try:
-                                meta = json.loads(meta_raw)
-                                if isinstance(meta, dict):
-                                    weight = float(meta.get("weight", 1.0))
-                                elif isinstance(meta, (int, float)):
-                                    weight = float(meta)
-                            except Exception:
-                                try:
-                                    weight = float(meta_raw)
-                                except Exception:
-                                    weight = 1.0
-
-                        yield rel_raw, start_raw, end_raw, weight
+                    yield from self._iter_tsv_raw_lines(f)
             except (gzip.BadGzipFile, EOFError, zlib.error) as err:
                 logger.error("Corrupted compressed ConceptNet archive at %s: %s", source_file, err)
                 raise ValueError(f"Corrupted compressed ConceptNet archive at {source_file}: {err}") from err
-
         elif str(source_file).endswith(".json"):
             with open(source_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -193,31 +201,17 @@ class ConceptNetAdapter(BaseSourceAdapter):
                 yield rel_raw, start_raw, end_raw, weight
         else:
             with open(source_file, "r", encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    parts = line.split("\t")
-                    if len(parts) < 4:
-                        continue
-                    rel_raw = parts[1]
-                    start_raw = parts[2]
-                    end_raw = parts[3]
-                    meta_raw = parts[4] if len(parts) > 4 else "{}"
-                    weight = 1.0
-                    if meta_raw:
-                        try:
-                            meta = json.loads(meta_raw)
-                            if isinstance(meta, dict):
-                                weight = float(meta.get("weight", 1.0))
-                            elif isinstance(meta, (int, float)):
-                                weight = float(meta)
-                        except Exception:
-                            try:
-                                weight = float(meta_raw)
-                            except Exception:
-                                weight = 1.0
-                    yield rel_raw, start_raw, end_raw, weight
+                yield from self._iter_tsv_raw_lines(f)
+
+    def _stream_raw_entries(self, source_file: Path) -> Iterator[Tuple[str, str, str, float]]:
+        """Stream raw (rel_raw, start_raw, end_raw, weight) tuples from source file."""
+        for rel_raw, start_raw, end_raw, meta_raw in self._stream_raw_lines(source_file):
+            weight = (
+                meta_raw
+                if isinstance(meta_raw, float)
+                else self._parse_edge_weight(meta_raw)
+            )
+            yield rel_raw, start_raw, end_raw, weight
 
     def stream_facts(
         self,
@@ -250,7 +244,17 @@ class ConceptNetAdapter(BaseSourceAdapter):
         emitted_count = 0
         prov_uri = artifact.source_uri if artifact.provenance_type != ProvenanceType.FIXTURE else self.source_uri
 
-        for rel_raw, start_raw, end_raw, weight in self._stream_raw_entries(source_file):
+        supported_rel_names = {
+            "isa",
+            "usedfor",
+            "capableof",
+            "atlocation",
+            "partof",
+            "hasproperty",
+            "causes",
+        }
+
+        for rel_raw, start_raw, end_raw, meta_raw in self._stream_raw_lines(source_file):
             if not rel_raw or not start_raw or not end_raw:
                 continue
             if any(
@@ -281,6 +285,18 @@ class ConceptNetAdapter(BaseSourceAdapter):
                 if rel_symbol not in normalized_relations and (active_relations is None or rel_raw not in active_relations):
                     continue
 
+            rel_lower = rel_raw.strip().lower()
+            rel_name = rel_lower.rstrip("/").rsplit("/", 1)[-1]
+            if rel_name not in supported_rel_names:
+                continue
+
+            # Parse edge metadata JSON only after all lightweight filters succeed
+            weight = (
+                meta_raw
+                if isinstance(meta_raw, float)
+                else self._parse_edge_weight(meta_raw)
+            )
+
             # Scale weight to strength and confidence
             strength = round(min(1.0, max(0.0, weight / 5.0)), 3)
             confidence = round(min(0.95, max(0.1, 0.5 + 0.1 * min(weight, 4.0))), 3)
@@ -297,8 +313,6 @@ class ConceptNetAdapter(BaseSourceAdapter):
                 origin=FactOrigin.ASSERTED,
             )
 
-            rel_lower = rel_raw.strip().lower()
-            rel_name = rel_lower.rstrip("/").rsplit("/", 1)[-1]
             fact: Optional[FactRecord] = None
 
             if rel_name == "isa":

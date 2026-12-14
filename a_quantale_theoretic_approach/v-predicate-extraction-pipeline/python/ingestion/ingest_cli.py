@@ -65,7 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--output-dir",
         type=str,
         default=None,
-        help="Explicit output directory for generated .metta/JSONL artifacts (defaults to V_PREDICATE_OUTPUT_DIR or system temp dir).",
+        help="Output directory for generated .metta knowledge bases. Default: kb/generated (readiness mode uses an isolated temp dir unless specified)",
     )
     parser.add_argument(
         "--download",
@@ -159,10 +159,17 @@ def main(args: Optional[List[str]] = None) -> int:
         print(f"Error: {err}", file=sys.stderr)
         return 1
 
-    default_out = os.environ.get("V_PREDICATE_OUTPUT_DIR") or str(
-        Path(tempfile.gettempdir()) / "concept_blending_kb"
-    )
-    output_dir = Path(parsed_args.output_dir or default_out)
+    if parsed_args.output_dir is not None:
+        output_dir = Path(parsed_args.output_dir)
+    elif parsed_args.evaluate_readiness:
+        env_out = os.environ.get("V_PREDICATE_OUTPUT_DIR")
+        output_dir = (
+            Path(env_out)
+            if env_out
+            else Path(tempfile.mkdtemp(prefix="v_predicate_readiness_"))
+        )
+    else:
+        output_dir = Path("kb/generated")
 
     if parsed_args.evaluate_readiness and parsed_args.audit_snapshot:
         print("Error: --evaluate-readiness cannot be combined with --audit-snapshot", file=sys.stderr)
