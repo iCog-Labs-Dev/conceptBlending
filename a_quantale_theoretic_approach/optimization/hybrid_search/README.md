@@ -149,6 +149,110 @@ and one `GlobalParetoFront` over that population.
 
 ## Habit formation and decay
 
+### Perspective-aware sampling from habit aggregates
+
+The seven-argument initialization overload accepts a caller-owned aggregate
+space as its final argument:
+
+```metta
+(initialize-habit-biased-populations
+  generic-name perspective concept-a concept-b seed kappa &habit-aggregates)
+```
+
+This path passes the active perspective through `hs-build-habit-target` and
+every mapped-property lookup into the four-argument `get-habit-strength`.
+The supplied space must contain the `Perspective*Count` facts produced by
+`rebuild-habit-aggregates!`. It can later be supplied by a PathMap adapter;
+this path neither builds nor queries the old SQLite evidence index.
+
+The existing six-argument initializer retains legacy context-free sampling for
+compatibility. Call the seven-argument overload to opt into perspective-aware
+sampling; it does not silently infer or load an aggregate space. The returned
+`HabitMemory` remains legacy imported blend history for downstream updates.
+Scoring can independently opt into the perspective-aware evidence record below.
+
+The lightweight `hybrid-search-perspective-sampling.metta` boundary also exposes:
+
+```metta
+(hs-build-habit-target
+  source-a source-b generic-result &habit-aggregates perspective kappa)
+```
+
+It reuses the existing target formula `h_i = s_i + kappa M_i (1-s_i)` and the
+five Gaussian subproblems. It changes the evidence used for `M_i`, not the
+sampling algorithm. Retrieval uses exact-perspective pair evidence, with only
+general as fallback. Use the same canonical perspective atom as the evidence
+configuration: names such as `functional` and `functional_use` are not silently
+treated as synonyms. If neither exact nor general evidence exists, `M_i=0` and
+the target equals baseline source support. `kappa=0` also disables habit bias.
+
+The sampling entry point does not add neighbor expansion, inverse habit-breaking
+sampling, or perspective-tagged reinforcement. In particular,
+the legacy demo `habit_memory/main.metta` is not switched to the new sampler.
+The focused tests exercise the real target/plan/seeded draw functions without
+requiring extraction KBs or an embedding model:
+
+```bash
+sh PeTTa/run.sh habit_memory/tests/perspective_sampling_tests.metta
+```
+
+### Perspective-aware Peircean evaluation
+
+Load `habit_memory/retrieval` and `habit_memory/habit_memory` once in the caller
+(initialization already does so), and supply this as the Peircean field of
+`HybridEvaluationContext`:
+
+```metta
+(PerspectivePeirceanEvaluationEvidence
+  alpha (HabitAtomspace &habit-aggregates) (Perspective active-perspective)
+  (HabitBreakEvidence
+    ((CandidateHabitBreakPairs subproblem individual
+      ((property-a property-b pair-emergence))))))
+```
+
+The evaluator retrieves strengths for every candidate pair and every supplied
+break pair under the active perspective. It uses the existing bonus, breaking,
+and quality formulas, including candidate emergence as synergy. Results include
+`(Perspective active-perspective)` in `PeirceanEvidence`. Missing candidate break
+evidence is still blocked; an explicit empty list yields zero breaking.
+
+This record survives evaluation-context refresh and reads the aggregate space
+on every evaluation. Legacy generation reinforcement/decay still updates only
+legacy memory; use the explicit observation adapter below to update aggregates.
+The old `PeirceanEvaluationEvidence` record remains supported. See
+`habit_memory/OBSERVATIONS.md` for the standalone scoring overloads and fallback
+semantics. PathMap persistence and backend-native queries remain separate work.
+
+### Explicit selected-blend observations
+
+After selection, load `hybrid-search-observation-updates.metta` and the
+`habit_memory/{perspectives,observations,aggregates,selected_blends}` modules
+once each. Supply caller-owned spaces, configuration, stable execution/selection
+IDs, the active perspective, and already-selected candidates:
+
+```metta
+(hs-record-selected-blends! &observations &aggregates &config execution-id functional
+  ((SelectedCandidate generation-1-candidate-0 candidate-a ())
+   (SelectedCandidate generation-1-candidate-1 candidate-b verified-relations)))
+```
+
+The adapter records each candidate's property set as a perspective-tagged
+observation and refreshes aggregates once per batch. Empty relation lists mean
+co-occurrence only. Exact replay does not increment counts, conflicting replay
+is reported, and new execution/selection IDs represent independent events.
+The result contains every event status and the refresh status. Supply the same
+perspective used for evaluation; no perspective aliases are inferred.
+
+These effects are explicit and are not invoked by the pure evolutionary loop.
+Legacy reinforcement, decay, and `hs-persist-final-pareto!` remain unchanged.
+No file persistence or SQLite index is introduced; PathMap durability and
+transactions remain backend work. See `habit_memory/OBSERVATIONS.md` for source
+identity, partial-batch behavior, and the standalone property-set API.
+
+```bash
+sh PeTTa/run.sh habit_memory/tests/selected_blends_tests.metta
+```
+
 `hybrid-search-habit-dynamics.metta` implements Algorithm 1's post-selection
 habit boundary. For every generation it takes the nondominated front of the
 environmentally selected population, converts each successful candidate to its

@@ -100,6 +100,7 @@ dependencies = [
 [[package]]
 name = "pathmap"
 version = "0.3.0"
+source = "git+https://github.com/Adam-Vandervorst/PathMap.git?rev=8b8802a54cef1426f0f43158331900205713be98#8b8802a54cef1426f0f43158331900205713be98"
 dependencies = [
  "arrayvec",
  "dyn-clone",
@@ -117,7 +118,8 @@ dependencies = [
 
 [[package]]
 name = "pathmap-derive"
-version = "0.2.1"
+version = "0.3.0"
+source = "git+https://github.com/Adam-Vandervorst/PathMap.git?rev=8b8802a54cef1426f0f43158331900205713be98#8b8802a54cef1426f0f43158331900205713be98"
 dependencies = [
  "proc-macro2",
  "quote",

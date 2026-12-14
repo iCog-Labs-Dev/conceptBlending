@@ -6,4 +6,4 @@ publish = false
 
 [dependencies]
 libc = "0.2"
-pathmap = { path = "../../../../../PathMap" }
+pathmap = { git = "https://github.com/Adam-Vandervorst/PathMap.git", rev = "8b8802a54cef1426f0f43158331900205713be98" }
