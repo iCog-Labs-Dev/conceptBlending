@@ -1,0 +1,10 @@
+[
+ {"url":"https://en.wikipedia.org/wiki/Knife","sentence_id":"camping","text":"A camping knife is used for camping and survival purposes in a wilderness environment.","gold_concepts":["camping_knife","camping"],"gold_relations":[["functional","camping_knife","UsedFor","camping"]]},
+ {"url":"https://en.wikipedia.org/wiki/Bird","sentence_id":"flight","text":"The digestive and respiratory systems of birds are uniquely adapted for flight.","gold_concepts":["bird","flight"],"gold_relations":[]},
+ {"url":"https://en.wikipedia.org/wiki/Hammer","sentence_id":"definition","text":"A hammer is a tool that delivers concentrated force to an object or surface.","gold_concepts":["hammer","tool","force","object","surface"],"gold_relations":[["taxonomic","hammer","IsA","tool"]]},
+ {"url":"https://en.wikipedia.org/wiki/Hammer","sentence_id":"parts","text":"Most hammers consist of a weighted head and a handle.","gold_concepts":["hammer","head","handle"],"gold_relations":[["structural","hammer","HasA","head"],["structural","hammer","HasA","handle"]]},
+ {"url":"https://en.wikipedia.org/wiki/Screwdriver","sentence_id":"definition","text":"A screwdriver is a tool, manual or powered, used for turning screws.","gold_concepts":["screwdriver","tool","turning_screws"],"gold_relations":[["taxonomic","screwdriver","IsA","tool"],["functional","screwdriver","UsedFor","turning_screws"]]},
+ {"url":"https://en.wikipedia.org/wiki/Scissors","sentence_id":"cutting-excerpt","text":"Scissors are usually used for cutting thin materials such as paper","excerpt":true,"gold_concepts":["scissors","cutting","paper"],"gold_relations":[["functional","scissors","UsedFor","cutting"]]},
+ {"url":"https://en.wikipedia.org/wiki/Bicycle","sentence_id":"parts","text":"One bicycle may have up to a thousand parts.","gold_concepts":["bicycle","parts"],"gold_relations":[]},
+ {"url":"https://en.wikipedia.org/wiki/Knife","sentence_id":"throwing-excerpt","text":"A knife designed and weighted for throwing.","excerpt":true,"gold_concepts":["knife","throwing"],"gold_relations":[["functional","knife","UsedFor","throwing"]]}
+]
