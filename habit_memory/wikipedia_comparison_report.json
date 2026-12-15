@@ -1,0 +1,539 @@
+{
+  "baseline_sha256": "40a842077d4c9de5efa39dff74d838395ed28b80b9f25c91797aeda41a2363a8",
+  "current_sha256": "a741fb67f62de644c10507c56a78eb034e9ea1e0e0356cc72ce3e7168ae52649",
+  "development": {
+    "baseline": {
+      "sentences": 8,
+      "articles": 6,
+      "annotation_status": "agent-labeled diagnostic sample; independent review pending",
+      "observation_coverage": 1.0,
+      "typed_sentence_coverage": 0.375,
+      "relations": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 5,
+        "precision": 1.0,
+        "recall": 0.375
+      },
+      "observed_concepts": {
+        "tp": 18,
+        "fp": 0,
+        "fn": 4,
+        "precision": 1.0,
+        "recall": 0.8181818181818182
+      },
+      "details": [
+        {
+          "url": "https://en.wikipedia.org/wiki/Knife",
+          "sentence_id": "camping",
+          "predicted_relations": [
+            [
+              "functional",
+              "camping_knife",
+              "UsedFor",
+              "camping"
+            ]
+          ],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": []
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Bird",
+          "sentence_id": "flight",
+          "predicted_relations": [],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": []
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Hammer",
+          "sentence_id": "definition",
+          "predicted_relations": [
+            [
+              "taxonomic",
+              "hammer",
+              "IsA",
+              "tool"
+            ]
+          ],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": [
+            "force",
+            "object",
+            "surface"
+          ]
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Hammer",
+          "sentence_id": "parts",
+          "predicted_relations": [],
+          "missing_relations": [
+            [
+              "structural",
+              "hammer",
+              "HasA",
+              "handle"
+            ],
+            [
+              "structural",
+              "hammer",
+              "HasA",
+              "head"
+            ]
+          ],
+          "false_relations": [],
+          "missing_concepts": []
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Screwdriver",
+          "sentence_id": "definition",
+          "predicted_relations": [
+            [
+              "taxonomic",
+              "screwdriver",
+              "IsA",
+              "tool"
+            ]
+          ],
+          "missing_relations": [
+            [
+              "functional",
+              "screwdriver",
+              "UsedFor",
+              "turning_screws"
+            ]
+          ],
+          "false_relations": [],
+          "missing_concepts": [
+            "turning_screws"
+          ]
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Scissors",
+          "sentence_id": "cutting-excerpt",
+          "predicted_relations": [],
+          "missing_relations": [
+            [
+              "functional",
+              "scissors",
+              "UsedFor",
+              "cutting"
+            ]
+          ],
+          "false_relations": [],
+          "missing_concepts": []
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Bicycle",
+          "sentence_id": "parts",
+          "predicted_relations": [],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": []
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Knife",
+          "sentence_id": "throwing-excerpt",
+          "predicted_relations": [],
+          "missing_relations": [
+            [
+              "functional",
+              "knife",
+              "UsedFor",
+              "throwing"
+            ]
+          ],
+          "false_relations": [],
+          "missing_concepts": []
+        }
+      ]
+    },
+    "updated": {
+      "sentences": 8,
+      "articles": 6,
+      "annotation_status": "agent-labeled diagnostic sample; independent review pending",
+      "observation_coverage": 1.0,
+      "typed_sentence_coverage": 0.75,
+      "relations": {
+        "tp": 8,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      "observed_concepts": {
+        "tp": 18,
+        "fp": 0,
+        "fn": 4,
+        "precision": 1.0,
+        "recall": 0.8181818181818182
+      },
+      "details": [
+        {
+          "url": "https://en.wikipedia.org/wiki/Knife",
+          "sentence_id": "camping",
+          "predicted_relations": [
+            [
+              "functional",
+              "camping_knife",
+              "UsedFor",
+              "camping"
+            ]
+          ],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": []
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Bird",
+          "sentence_id": "flight",
+          "predicted_relations": [],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": []
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Hammer",
+          "sentence_id": "definition",
+          "predicted_relations": [
+            [
+              "taxonomic",
+              "hammer",
+              "IsA",
+              "tool"
+            ]
+          ],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": [
+            "force",
+            "object",
+            "surface"
+          ]
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Hammer",
+          "sentence_id": "parts",
+          "predicted_relations": [
+            [
+              "structural",
+              "hammer",
+              "HasA",
+              "handle"
+            ],
+            [
+              "structural",
+              "hammer",
+              "HasA",
+              "head"
+            ]
+          ],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": []
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Screwdriver",
+          "sentence_id": "definition",
+          "predicted_relations": [
+            [
+              "functional",
+              "screwdriver",
+              "UsedFor",
+              "turning_screws"
+            ],
+            [
+              "taxonomic",
+              "screwdriver",
+              "IsA",
+              "tool"
+            ]
+          ],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": []
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Scissors",
+          "sentence_id": "cutting-excerpt",
+          "predicted_relations": [
+            [
+              "functional",
+              "scissors",
+              "UsedFor",
+              "cutting"
+            ]
+          ],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": [
+            "paper"
+          ]
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Bicycle",
+          "sentence_id": "parts",
+          "predicted_relations": [],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": []
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Knife",
+          "sentence_id": "throwing-excerpt",
+          "predicted_relations": [
+            [
+              "functional",
+              "knife",
+              "UsedFor",
+              "throwing"
+            ]
+          ],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": []
+        }
+      ]
+    }
+  },
+  "heldout": {
+    "baseline": {
+      "sentences": 4,
+      "articles": 4,
+      "annotation_status": "agent-labeled diagnostic sample; independent review pending",
+      "observation_coverage": 1.0,
+      "typed_sentence_coverage": 0.75,
+      "relations": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 5,
+        "precision": 1.0,
+        "recall": 0.375
+      },
+      "observed_concepts": {
+        "tp": 9,
+        "fp": 0,
+        "fn": 7,
+        "precision": 1.0,
+        "recall": 0.5625
+      },
+      "details": [
+        {
+          "url": "https://en.wikipedia.org/wiki/Chisel",
+          "sentence_id": "definition",
+          "predicted_relations": [
+            [
+              "taxonomic",
+              "chisel",
+              "IsA",
+              "hand_tool"
+            ]
+          ],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": [
+            "blade"
+          ]
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Saw",
+          "sentence_id": "description",
+          "predicted_relations": [
+            [
+              "taxonomic",
+              "saw",
+              "IsA",
+              "tool"
+            ]
+          ],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": [
+            "blade",
+            "chain",
+            "wire"
+          ]
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Axe",
+          "sentence_id": "parts-excerpt",
+          "predicted_relations": [],
+          "missing_relations": [
+            [
+              "structural",
+              "axe",
+              "HasA",
+              "head"
+            ],
+            [
+              "structural",
+              "head",
+              "HasA",
+              "blade"
+            ]
+          ],
+          "false_relations": [],
+          "missing_concepts": []
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Shovel",
+          "sentence_id": "definition-excerpt",
+          "predicted_relations": [
+            [
+              "taxonomic",
+              "shovel",
+              "IsA",
+              "tool"
+            ]
+          ],
+          "missing_relations": [
+            [
+              "functional",
+              "shovel",
+              "UsedFor",
+              "digging"
+            ],
+            [
+              "functional",
+              "shovel",
+              "UsedFor",
+              "lifting"
+            ],
+            [
+              "functional",
+              "shovel",
+              "UsedFor",
+              "moving_bulk_materials"
+            ]
+          ],
+          "false_relations": [],
+          "missing_concepts": [
+            "digging",
+            "lifting",
+            "moving_bulk_materials"
+          ]
+        }
+      ]
+    },
+    "updated": {
+      "sentences": 4,
+      "articles": 4,
+      "annotation_status": "agent-labeled diagnostic sample; independent review pending",
+      "observation_coverage": 1.0,
+      "typed_sentence_coverage": 0.75,
+      "relations": {
+        "tp": 3,
+        "fp": 0,
+        "fn": 5,
+        "precision": 1.0,
+        "recall": 0.375
+      },
+      "observed_concepts": {
+        "tp": 9,
+        "fp": 0,
+        "fn": 7,
+        "precision": 1.0,
+        "recall": 0.5625
+      },
+      "details": [
+        {
+          "url": "https://en.wikipedia.org/wiki/Chisel",
+          "sentence_id": "definition",
+          "predicted_relations": [
+            [
+              "taxonomic",
+              "chisel",
+              "IsA",
+              "hand_tool"
+            ]
+          ],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": [
+            "blade"
+          ]
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Saw",
+          "sentence_id": "description",
+          "predicted_relations": [
+            [
+              "taxonomic",
+              "saw",
+              "IsA",
+              "tool"
+            ]
+          ],
+          "missing_relations": [],
+          "false_relations": [],
+          "missing_concepts": [
+            "blade",
+            "chain",
+            "wire"
+          ]
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Axe",
+          "sentence_id": "parts-excerpt",
+          "predicted_relations": [],
+          "missing_relations": [
+            [
+              "structural",
+              "axe",
+              "HasA",
+              "head"
+            ],
+            [
+              "structural",
+              "head",
+              "HasA",
+              "blade"
+            ]
+          ],
+          "false_relations": [],
+          "missing_concepts": []
+        },
+        {
+          "url": "https://en.wikipedia.org/wiki/Shovel",
+          "sentence_id": "definition-excerpt",
+          "predicted_relations": [
+            [
+              "taxonomic",
+              "shovel",
+              "IsA",
+              "tool"
+            ]
+          ],
+          "missing_relations": [
+            [
+              "functional",
+              "shovel",
+              "UsedFor",
+              "digging"
+            ],
+            [
+              "functional",
+              "shovel",
+              "UsedFor",
+              "lifting"
+            ],
+            [
+              "functional",
+              "shovel",
+              "UsedFor",
+              "moving_bulk_materials"
+            ]
+          ],
+          "false_relations": [],
+          "missing_concepts": [
+            "digging",
+            "lifting",
+            "moving_bulk_materials"
+          ]
+        }
+      ]
+    }
+  }
+}

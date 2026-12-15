@@ -14,7 +14,7 @@ def metrics(tp, fp, fn):
                 recall=tp / (tp + fn) if tp + fn else None)
 
 
-def evaluate(corpus, vocabulary, configuration):
+def evaluate(corpus, vocabulary, configuration, extractor=extract):
     rows = json.loads(Path(corpus).read_text())
     identities = [(r["url"], r["sentence_id"]) for r in rows]
     if len(set(identities)) != len(rows):
@@ -25,7 +25,7 @@ def evaluate(corpus, vocabulary, configuration):
         sample = Path(temporary) / "sentence.json"
         for unit in rows:
             sample.write_text(json.dumps([unit]))
-            drafts = parse_s_expr(extract(sample, vocabulary, configuration))[0][1]
+            drafts = parse_s_expr(extractor(sample, vocabulary, configuration))[0][1]
             predicted = {tuple([d[2]] + r) for d in drafts for r in d[5]}
             expected = {tuple(r) for r in unit["gold_relations"]}
             concepts = {c for d in drafts for c in d[4]}
