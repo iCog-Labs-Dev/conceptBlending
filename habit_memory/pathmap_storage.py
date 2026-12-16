@@ -1,6 +1,7 @@
 """Explicit PathMap checkpoints for caller-owned observation/aggregate spaces."""
 import os
 import re
+import hashlib
 from pathlib import Path
 import subprocess
 import sys
@@ -28,6 +29,14 @@ def entry_execution():
     if not re.fullmatch(r"[a-z][A-Za-z0-9_-]*", value):
         raise ValueError("HABIT_EXECUTION must be a symbolic execution ID")
     return value
+
+
+def selection_key(generation, identity):
+    return "selection-" + hashlib.sha256(f"{generation}\n{identity}".encode()).hexdigest()
+
+
+def lifecycle_failure(result):
+    raise RuntimeError(f"habit checkpoint update rejected: {result}")
 
 
 def _binary():
