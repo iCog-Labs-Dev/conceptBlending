@@ -20,12 +20,13 @@ Authority rules
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from a_quantale_theoretic_approach.core_representation.product_quantale import ProductQuantale
 from a_quantale_theoretic_approach.core_representation.sexpr import AtomTree, atom_name, parse_s_expr
 
 from .construction import EnrichedCategoryFamily, HomConstructionInput, PerspectiveHomConstructor
+from .builder import PerspectivePolicy, policies
 from .contracts import (
     EvidenceOrigin,
     ExtractionStatus,
@@ -132,6 +133,7 @@ class PropertyCorrespondence:
     generic: str
     source_a: str
     source_b: str
+    strength: float = field(default=1.0, compare=False)   # generalizer stv s*c; 1.0 when not supplied
 
 
 def parse_property_mappings(value: str | Iterable[Sequence[str] | PropertyCorrespondence]) -> tuple[PropertyCorrespondence, ...]:
@@ -200,6 +202,48 @@ def colimit_naming(correspondences: Iterable[PropertyCorrespondence]) -> Colimit
         {k: tuple(v) for k, v in a_partners.items()},
         {k: tuple(v) for k, v in b_partners.items()},
     )
+
+
+def naming_from_colimit_map(
+    source_a: VPredicateSpace,
+    source_b: VPredicateSpace,
+    colimit_map: "str | Mapping[str, Mapping[str, str]]",
+    partners: ColimitNaming,
+) -> ColimitNaming:
+    """Read the property renaming from the colimit's own output.
+
+    Two forms are accepted, both produced by the colimit itself:
+
+    * the Python ``QuantaleColimitResult.property_maps``, ``{"A": {src: blend}, "B": {...}}``;
+    * the PeTTa ``PropertyContributionMap`` text ``((A (props...)) (B (props...)))``, whose
+      renamed property lists keep the order and length of the source V-predicates, so the
+      i-th renamed name is the blend name of the i-th source property.
+
+    ``partners`` supplies the ambiguity bookkeeping derived from the triples.
+    """
+    if isinstance(colimit_map, str):
+        expressions = parse_s_expr(colimit_map)
+        root = expressions[0] if expressions else []
+        if root[:1] == ["PropertyContributionMap"]:
+            root = root[1] if len(root) == 2 and isinstance(root[1], list) else root[1:]
+        sides = {atom_name(side[0]): side[1] for side in root if isinstance(side, list) and len(side) == 2}
+        result: dict[str, dict[str, str]] = {}
+        for key, source in (("A", source_a), ("B", source_b)):
+            renamed = sides.get(key)
+            if not isinstance(renamed, list) or len(renamed) != len(source.properties):
+                raise ValueError(
+                    f"Colimit property map side {key} must list one renamed property per source property.")
+            if any(not isinstance(entry, list) or not entry for entry in renamed):
+                raise ValueError(f"Colimit property map side {key} has a malformed property entry.")
+            result[key] = {
+                item.name: _property_name(entry[0]) for item, entry in zip(source.properties, renamed)
+            }
+    else:
+        result = {
+            key: {canonical_identifier(src): canonical_identifier(dst) for src, dst in colimit_map.get(key, {}).items()}
+            for key in ("A", "B")
+        }
+    return ColimitNaming(result["A"], result["B"], partners.a_partners, partners.b_partners)
 
 
 # ---------------------------------------------------------------------------
@@ -460,6 +504,72 @@ def _assemble_blend(
     return HomConstructionInput(request, tuple(evidence), status, _text(diagnostics) if incomplete else ()), diagnostics
 
 
+def _naming_drift(from_rows: ColimitNaming, from_colimit: ColimitNaming) -> list[HomDiagnostic]:
+    """Report properties whose blend name differs between the triples and the colimit's own map."""
+    findings: list[HomDiagnostic] = []
+    for side, mine, theirs in (("A", from_rows.a_to_blend, from_colimit.a_to_blend),
+                               ("B", from_rows.b_to_blend, from_colimit.b_to_blend)):
+        for name, expected in sorted(mine.items()):
+            actual = theirs.get(name, name)
+            if actual != expected:
+                findings.append(HomDiagnostic(
+                    "naming-drift", Severity.WARNING, f"{side}:{name}",
+                    f"the (Generic A B) rows name this property {expected!r} but the colimit named it "
+                    f"{actual!r}; the colimit's map is used"))
+    return findings
+
+
+def _labels(item: HomConstructionInput) -> set[str]:
+    return {world.label for prop in item.request.properties for world in prop.support.logic.value}
+
+
+def _world_diagnostics(
+    sources: tuple[VPredicateSpace, VPredicateSpace],
+    inputs: tuple[HomConstructionInput, HomConstructionInput],
+    blend: HomConstructionInput,
+    world_map: WorldClusterMap,
+) -> list[HomDiagnostic]:
+    """Findings about how concept-named and clustered worlds shape the logic component."""
+    findings: list[HomDiagnostic] = []
+    for world, blends in world_map.overlaps():
+        findings.append(HomDiagnostic(
+            "world-cluster-overlap", Severity.WARNING, world,
+            f"source world is listed in clusters with different blended names {list(blends)}; "
+            "first-match rewriting depends on row order (use WorldClusterMap.normalized())"))
+    for vp, item in zip(sources, inputs):
+        own = [
+            p.name for p in vp.properties
+            if p.worlds and {canonical_identifier(w) for w in p.worlds} == {vp.concept_name}
+        ]
+        if own:
+            findings.append(HomDiagnostic(
+                "self-world-support", Severity.INFO, item.request.space_name,
+                f"{len(own)} of {len(vp.properties)} properties are supported only by the concept's own "
+                "world; their Hom logic component is trivial and the value reduces to the truth degree"))
+    own_worlds = [world_map.rewrite(vp.concept_name, WorldRole.SOURCE) for vp in sources]
+    if (
+        sources[0].concept_name != sources[1].concept_name
+        and own_worlds[0] == own_worlds[1]
+        and own_worlds[0] not in {vp.concept_name for vp in sources}
+    ):
+        findings.append(HomDiagnostic(
+            "self-worlds-merged", Severity.INFO, own_worlds[0],
+            "both concepts' own worlds were merged into one blended world; per-input provenance "
+            "in the world dimension is carried only by the property contribution map"))
+    worlds_a, worlds_b = _labels(inputs[0]), _labels(inputs[1])
+    if not worlds_a & worlds_b:
+        findings.append(HomDiagnostic(
+            "inputs-share-no-world", Severity.WARNING, blend.request.space_name,
+            "after the world rewrite the two inputs share no world: relations from A and B cannot "
+            "compose through a shared property (supply a world cluster for the concept-named worlds)"))
+    unexplained = _labels(blend) - worlds_a - worlds_b - set(world_map.blend_worlds())
+    for world in sorted(unexplained):
+        findings.append(HomDiagnostic(
+            "blend-world-unexplained", Severity.WARNING, world,
+            "the blend uses a world that is neither an input world nor a cluster's blended world"))
+    return findings
+
+
 def assemble_spaces(
     *,
     perspective: str,
@@ -471,8 +581,16 @@ def assemble_spaces(
     provider: EvidenceProvider | None = None,
     generic_name: str | None = None,
     generic_vpredicate: VPredicateSpace | None = None,
+    policy: PerspectivePolicy | None = None,
+    colimit_property_map: "str | Mapping[str, Mapping[str, str]] | None" = None,
 ) -> AssembledSpaces:
-    """Build the four ``HomConstructionInput`` values; never raises on missing evidence."""
+    """Build the four ``HomConstructionInput`` values; never raises on missing evidence.
+
+    ``colimit_property_map`` is the colimit's own source-to-blend renaming (see
+    ``naming_from_colimit_map``).  When given it is the single naming authority and any
+    difference from the ``(Generic A B)`` rows is reported as ``naming-drift``.  ``policy``
+    overrides the perspective's relation policy; a perspective with neither is reported.
+    """
     perspective = canonical_identifier(perspective)
     world_map = world_clusters or WorldClusterMap()
     names = SpaceNames(
@@ -489,10 +607,25 @@ def assemble_spaces(
         log_stage("assembly", status="blocked", spaces=0)
         return AssembledSpaces(perspective, names, (), tuple(correspondences), naming, tuple(diagnostics + extra))
 
+    if colimit_property_map is not None:
+        try:
+            from_colimit = naming_from_colimit_map(source_a, source_b, colimit_property_map, naming)
+        except ValueError as error:
+            return blocked([HomDiagnostic("colimit-map-mismatch", Severity.ERROR, names.blend, str(error))])
+        diagnostics += _naming_drift(naming, from_colimit)
+        naming = from_colimit
+
     if not correspondences:
         return blocked([HomDiagnostic(
             "no-property-correspondences", Severity.ERROR, names.generic,
-            "no (Generic A B) rows: the generic space would have no objects")])
+            "no (Generic A B) rows: the generic space would have no objects; the categorical colimit "
+            "over an empty generic space is the disjoint union of the inputs, which this stage does "
+            "not build")])
+    if provider is not None and policy is None and perspective not in policies:
+        diagnostics.append(HomDiagnostic(
+            "unfiltered-perspective-policy", Severity.WARNING, perspective,
+            "no relation policy is defined for this perspective, so every relation in the evidence is "
+            "accepted; pass policy= to restrict them"))
 
     extractor = PerspectiveEvidenceExtractor(provider) if provider is not None else None
     prepared = {}
@@ -500,7 +633,7 @@ def assemble_spaces(
         prepared[key] = (
             extractor.prepare(
                 space_name=space_name, concept_name=vp.concept_name,
-                space_kind=SpaceKind.INPUT, perspective=perspective,
+                space_kind=SpaceKind.INPUT, perspective=perspective, policy=policy,
             ) if extractor is not None else None
         )
     assembled_a, diag_a = _project_input(
@@ -532,6 +665,7 @@ def assemble_spaces(
     diagnostics += diag_c
     if blend_input is None:
         return blocked([])
+    diagnostics += _world_diagnostics((source_a, source_b), (assembled_a, assembled_b), blend_input, world_map)
 
     merged = sum(
         world_map.merged_count(item.worlds, WorldRole.SOURCE)

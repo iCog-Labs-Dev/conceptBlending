@@ -70,8 +70,15 @@ from .assembly import (
     VPredicateSpace,
     assemble_spaces,
     blend_property_name,
+    naming_from_colimit_map,
     parse_property_mappings,
     parse_vpredicate_space,
+)
+from .correspondence import (
+    AlignmentResult,
+    align_correspondences,
+    parse_pair_resolutions,
+    with_name_identities,
 )
 from .diagnostics import (
     HomDiagnostic,
@@ -141,6 +148,11 @@ __all__ = [
     "VPredicateSpace",
     "assemble_spaces",
     "blend_property_name",
+    "naming_from_colimit_map",
+    "AlignmentResult",
+    "align_correspondences",
+    "parse_pair_resolutions",
+    "with_name_identities",
     "parse_property_mappings",
     "parse_vpredicate_space",
     "HomDiagnostic",

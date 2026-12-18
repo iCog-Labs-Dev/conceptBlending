@@ -13,6 +13,16 @@ Cluster format (identical to the PeTTa colimit input):
 
 A world that appears in no cluster keeps its own name; this is the existing
 behaviour of ``ws-rewrite-world``, not a compatibility fallback.
+
+Overlapping clusters
+--------------------
+``rewrite`` is first-match, exactly like the colimit, so the Hom stage and the blend
+agree on world names.  First-match depends on row order whenever one source world is
+listed in two clusters with different blended names (the generalizer's Cartesian
+world pairs produce this).  ``overlaps`` reports those worlds so the assembly can warn,
+and ``normalized`` returns the order-independent form (clusters that share a source
+world are merged, the blended name is the lexicographically smallest) for producers
+that want to feed the colimit a deterministic input.
 """
 
 from __future__ import annotations
@@ -89,3 +99,59 @@ class WorldClusterMap:
         """How many distinct input worlds were merged into another name (for logging)."""
         originals = tuple(dict.fromkeys(world.strip() for world in worlds))
         return len(originals) - len(self.rewrite_worlds(originals, role))
+
+    # ------------------------------------------------------------------
+    # Order-dependence diagnostics
+    # ------------------------------------------------------------------
+
+    def overlaps(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        """Source worlds listed in clusters with different blended names, with those names."""
+        names: dict[str, list[str]] = {}
+        for cluster in self.clusters:
+            for world in cluster.source_worlds:
+                bucket = names.setdefault(world.strip(), [])
+                if cluster.blend_world not in bucket:
+                    bucket.append(cluster.blend_world)
+        return tuple(
+            (world, tuple(blends)) for world, blends in sorted(names.items()) if len(blends) > 1
+        )
+
+    def blend_worlds(self) -> frozenset[str]:
+        """Every blended world name a cluster can produce."""
+        return frozenset(cluster.blend_world for cluster in self.clusters)
+
+    def normalized(self) -> "WorldClusterMap":
+        """Merge clusters that share a source world; independent of row order.
+
+        The merged cluster keeps the smallest blended name and the smallest generic
+        name, and lists the sorted union of the source worlds.  A map without overlaps
+        is returned with its clusters sorted, so equal maps compare equal.
+        """
+        parent: dict[int, int] = {index: index for index in range(len(self.clusters))}
+
+        def find(index: int) -> int:
+            while parent[index] != index:
+                parent[index] = parent[parent[index]]
+                index = parent[index]
+            return index
+
+        owner: dict[str, int] = {}
+        for index, cluster in enumerate(self.clusters):
+            for world in cluster.source_worlds:
+                world = world.strip()
+                if world in owner:
+                    parent[find(index)] = find(owner[world])
+                else:
+                    owner[world] = index
+        groups: dict[int, list[WorldCluster]] = {}
+        for index, cluster in enumerate(self.clusters):
+            groups.setdefault(find(index), []).append(cluster)
+        merged = [
+            WorldCluster(
+                min(item.generic_world for item in members),
+                min(item.blend_world for item in members),
+                tuple(sorted({world.strip() for item in members for world in item.source_worlds})),
+            )
+            for members in groups.values()
+        ]
+        return WorldClusterMap(sorted(merged, key=lambda c: (c.blend_world, c.generic_world, c.source_worlds)))
