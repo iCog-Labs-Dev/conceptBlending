@@ -3,6 +3,39 @@
 This is a deliberately small side-by-side compiler for the generated perspective-aware KBs.
 It does not replace the current MeTTa files.
 
+## Prerequisites & PathMap Dependency
+
+This prototype builds against **PathMap 0.4** (`radix-256` prefix trie with path compression),
+pinned to upstream revision
+`72ebdba08095d01ac31bb609190589436efd6854`. The Cargo lockfile records the same revision,
+so normal local and CI builds use identical PathMap code and do not depend on a sibling checkout.
+
+### Optional local PathMap development
+
+Ordinary builds require no manual PathMap setup. To test unpublished PathMap changes, clone it and
+temporarily opt into a Cargo source override without changing the committed dependency:
+
+```bash
+git clone https://github.com/Adam-Vandervorst/PathMap.git ../PathMap
+git -C ../PathMap checkout 72ebdba08095d01ac31bb609190589436efd6854
+
+# Put this in .cargo/config.toml for the local experiment only:
+# [patch."https://github.com/Adam-Vandervorst/PathMap.git"]
+# pathmap = { path = "../PathMap" }
+```
+
+### Building and Verifying
+
+```bash
+cd a_quantale_theoretic_approach/v-predicate-extraction-pipeline/prototype/pathmap-kb
+cargo build --release
+cargo test
+```
+
+Do not commit a local override. `cargo build --locked` is the reproducibility check used by CI.
+The compatibility script also enables the AES and SSE2 target features required by PathMap's
+`gxhash` backend on generic x86 CI runners; non-x86 targets are left unchanged.
+
 ## Layout
 
 Each perspective is a separate radix-256 `PathMap` shard, so the perspective is selected before
@@ -40,13 +73,38 @@ and axioms live once in `payloads.tsv`.
 Canonical `evidence_provenance` payloads and `asserted`, `inferred`, or `generated` origins are
 stored with their facts. Declaration signatures retain their own truth values, evidence,
 provenance, and origin alongside the declaration.
-The `.paths` files are PathMap's compressed path serialization; fixed-width `.values` files are in
-the exact same traversal order.
+Shared symbol and payload dictionaries are emitted as sorted fixed-width ID/offset tables plus
+compact UTF-8 blobs. The production loader memory-maps these files and resolves only strings used
+by returned rows; the TSV dictionaries remain as human-readable compatibility artifacts.
+
+Each immutable map is written in two forms. `.paths` plus fixed-width `.values` retain the portable
+PathMap serialization used by the compatibility loader. `.act` plus `.act-values` are the compact
+arena trie and adjacent fixed-width values used by the production mmap loader. The ACT trie and
+values stay file-backed while queries traverse the selected perspective.
 
 Compilation is order-independent without loading the entire input into memory: the compiler makes
 bounded-memory passes for provenance, declarations, and dependent records. Worlds and signatures
 therefore may appear before the records they reference. Indexes record both `v-predicate/1` and
-`pathmap-kb/2`; older prototype indexes must be rebuilt.
+`pathmap-kb/4`; older prototype indexes must be rebuilt.
+
+## Canonical JSONL input
+
+The production ingestion boundary is one typed `v-predicate/1` record per JSON line. Every record
+contains `contract_version`, `kind`, `evidence_id`, `truth`, `provenance`, and the fields required by
+its kind. The compiler parses one line at a time and makes dependency-ordered passes over the file;
+input order does not affect the index and source-record memory is bounded by the largest line.
+
+```json
+{"contract_version":"v-predicate/1","kind":"has_sort","evidence_id":"sort_ev","truth":{"strength":0.9,"confidence":0.8},"provenance":{"source":"wordnet","source_record_id":"n:1","source_uri":"https://wordnet.example/n:1","source_version":"3.1","license":"WordNet","transformation":"wordnet_to_sort","origin":"asserted"},"edge_id":"sort_ev","concept":"computer","perspective":"taxonomic_kind","sort":"artifact"}
+```
+
+Compile a published JSONL snapshot directly:
+
+```bash
+cargo run --release -- build-jsonl \
+  --input ./canonical_records.jsonl \
+  --out ./index
+```
 
 ## Try it
 
@@ -109,9 +167,23 @@ rejects query-latency regressions over 25% and peak-memory regressions over 15%.
 Omit `--limit-per-kind` for a complete build. The option caps each indexed relation independently,
 but still scans the source files because relation groups occur at different offsets.
 
-This prototype uses PathMap's portable `.paths` serializer. A production version should dump the
-finished immutable shards to ACT and memory-map them, while keeping mutable verified/session facts
-in separate overlay maps.
+Every snapshot contains `index-metadata.json` and one `shard-metadata.json` per perspective. The
+metadata records format versions, record width, counts, sizes, and SHA-256 digests. Opening a store
+validates the shared dictionaries; loading a perspective validates all of that shard's files before
+mapping them. `ImmutableShardStore` maps perspectives only when requested and retains them in a
+bounded LRU cache (eight perspectives by default, configurable with `open_with_capacity`). The
+typed PeTTa FFI uses this store directly, so the cache bound applies to the actual query path.
+
+Mutable corrected, session, inferred, and generated facts are stored in a separate versioned
+overlay. Overlay upserts and tombstones use stable logical fact keys, deterministic layer
+precedence, and atomic persistence. Queries merge the overlay with the selected immutable shard;
+the mapped snapshot is never changed in place.
+
+`SnapshotManager` publishes validated indexes under `generations/<name>/index`, records a
+versioned manifest, and atomically selects a generation through the `current` file. Switching a
+typed-FFI handle discards its old mmap/LRU store and opens the selected generation. A failed or
+incompatible selection leaves the previous generation active, and selecting an older generation
+provides rollback while the independently persisted overlay remains available.
 
 The comparison harness in `benchmarks/metta_atomspace_bench.pl` applies the same specification
 workload to the compiled SWI-Prolog QLF atomspaces generated from the MeTTa KBs. It is a benchmark

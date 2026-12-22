@@ -1,10 +1,26 @@
+pub mod canonical_jsonl;
+pub mod dictionary_format;
+pub mod overlay;
+pub mod shard_format;
+pub mod snapshot;
+
+use canonical_jsonl::{CanonicalKind, visit_jsonl_file};
+use dictionary_format::{MappedDictionary, write_dictionary as write_mapped_dictionary};
+use memmap2::Mmap;
 use pathmap::PathMap;
+use pathmap::arena_compact::{ACTMmap, ArenaCompactTree};
 use pathmap::paths_serialization::{deserialize_paths_with_auxdata, serialize_paths_with_auxdata};
-use pathmap::zipper::{ZipperIteration, ZipperMoving, ZipperValues};
+use pathmap::zipper::{ZipperIteration, ZipperPath, ZipperValues};
+use shard_format::{
+    INDEX_METADATA_FILE, IndexMetadata, SHARD_FORMAT_VERSION, SHARD_METADATA_FILE, ShardDescriptor,
+    ShardMetadata, file_metadata, map_metadata, validate_file, validate_map, write_json,
+};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, hash_map::Entry};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 pub const PROPERTY: u8 = 0x10;
 pub const PROPERTY_FACT: u8 = 0x00;
@@ -17,7 +33,7 @@ pub const PERSPECTIVE_DEFINITION: u8 = 0x60;
 pub const SUBPERSPECTIVE: u8 = 0x61;
 pub const PERSPECTIVE_MATCH: u8 = 0x62;
 pub const CONTRACT_VERSION: &str = "v-predicate/1";
-pub const INDEX_FORMAT_VERSION: &str = "pathmap-kb/2";
+pub const INDEX_FORMAT_VERSION: &str = "pathmap-kb/4";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RecordValue {
@@ -78,6 +94,645 @@ pub struct Shard {
     pub primary: PathMap<RecordValue>,
     pub property_name: PathMap<RecordValue>,
     pub perspectives: PathMap<RecordValue>,
+}
+
+struct MappedMap {
+    tree: ACTMmap,
+    values: Mmap,
+}
+
+/// Controls a mapped query without requiring the caller to materialize all matching rows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VisitControl {
+    Continue,
+    Stop,
+}
+
+impl MappedMap {
+    fn open(directory: &Path, metadata: &shard_format::MapMetadata) -> io::Result<Self> {
+        let tree = ArenaCompactTree::open_mmap(directory.join(&metadata.act_file))?;
+        let file = File::open(directory.join(&metadata.act_values_file))?;
+        // SAFETY: immutable index snapshots are never modified in place; publication creates a new
+        // directory. The mapping remains owned by this object for every borrowed value.
+        let values = unsafe { Mmap::map(&file)? };
+        if values.len() % RecordValue::SIZE != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} has a truncated ACT values file", metadata.name),
+            ));
+        }
+        Ok(Self { tree, values })
+    }
+
+    fn value(&self, index: u64) -> io::Result<RecordValue> {
+        let offset = usize::try_from(index)
+            .ok()
+            .and_then(|index| index.checked_mul(RecordValue::SIZE))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "ACT value index overflow")
+            })?;
+        let bytes = self
+            .values
+            .get(offset..offset + RecordValue::SIZE)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "ACT value index out of range")
+            })?;
+        Ok(RecordValue::from_bytes(bytes))
+    }
+
+    fn visit_at(
+        &self,
+        prefix: &[u8],
+        mut decode: impl FnMut(&[u8], RecordValue) -> ResultRow,
+        mut visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+    ) -> io::Result<VisitControl> {
+        let mut zipper = self.tree.read_zipper_at_path_u64(prefix);
+        while zipper.to_next_val() {
+            let value = self.value(*zipper.val().unwrap())?;
+            if visitor(decode(zipper.path(), value))? == VisitControl::Stop {
+                return Ok(VisitControl::Stop);
+            }
+        }
+        Ok(VisitControl::Continue)
+    }
+}
+
+/// One immutable perspective shard backed by memory-mapped ACT and value files.
+pub struct MappedShardIndex {
+    perspective: String,
+    primary: MappedMap,
+    property_name: MappedMap,
+    perspectives: MappedMap,
+    symbols: Arc<MappedDictionary>,
+    payloads: Arc<MappedDictionary>,
+}
+
+/// Thread-safe ownership handle for one mapped shard. PathMap's mmap reader uses internal
+/// cursors, so queries on the same shard are serialized while different shards remain independent.
+pub type MappedShardHandle = Arc<Mutex<MappedShardIndex>>;
+
+/// Opens index metadata and dictionaries only; perspective files are mapped by [`Self::load`].
+pub struct ImmutableShardStore {
+    root: PathBuf,
+    metadata: IndexMetadata,
+    by_perspective: HashMap<String, ShardDescriptor>,
+    symbols: Arc<MappedDictionary>,
+    payloads: Arc<MappedDictionary>,
+    cache: Mutex<ShardCache>,
+}
+
+struct CachedShard {
+    shard: MappedShardHandle,
+    last_used: u64,
+}
+
+struct ShardCache {
+    capacity: usize,
+    clock: u64,
+    hits: u64,
+    loads: u64,
+    evictions: u64,
+    entries: HashMap<String, CachedShard>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ShardCacheStats {
+    pub hits: u64,
+    pub loads: u64,
+    pub evictions: u64,
+    pub resident: usize,
+    pub capacity: usize,
+}
+
+impl ImmutableShardStore {
+    pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
+        Self::open_with_capacity(root, 8)
+    }
+
+    pub fn open_with_capacity(root: impl Into<PathBuf>, cache_capacity: usize) -> io::Result<Self> {
+        if cache_capacity == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "immutable shard cache capacity must be positive",
+            ));
+        }
+        let root = root.into();
+        validate_index_version(&root)?;
+        let metadata: IndexMetadata = shard_format::read_json(&root.join(INDEX_METADATA_FILE))?;
+        if metadata.format_version != INDEX_FORMAT_VERSION
+            || metadata.contract_version != CONTRACT_VERSION
+            || metadata.shard_format_version != SHARD_FORMAT_VERSION
+            || metadata.record_value_size != RecordValue::SIZE
+            || metadata.shard_count != metadata.shards.len()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "incompatible immutable index metadata",
+            ));
+        }
+        validate_file(&root, &metadata.symbols)?;
+        validate_file(&root, &metadata.payloads)?;
+        let mut by_perspective = HashMap::with_capacity(metadata.shards.len());
+        for descriptor in &metadata.shards {
+            if descriptor.perspective_id != format!("{:016x}", stable_id(&descriptor.perspective)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("perspective ID mismatch for {}", descriptor.perspective),
+                ));
+            }
+            if by_perspective
+                .insert(descriptor.perspective.clone(), descriptor.clone())
+                .is_some()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("duplicate perspective metadata: {}", descriptor.perspective),
+                ));
+            }
+        }
+        Ok(Self {
+            symbols: Arc::new(MappedDictionary::open(&root, &metadata.symbol_dictionary)?),
+            payloads: Arc::new(MappedDictionary::open(&root, &metadata.payload_dictionary)?),
+            root,
+            metadata,
+            by_perspective,
+            cache: Mutex::new(ShardCache {
+                capacity: cache_capacity,
+                clock: 0,
+                hits: 0,
+                loads: 0,
+                evictions: 0,
+                entries: HashMap::new(),
+            }),
+        })
+    }
+
+    pub fn available_perspectives(&self) -> impl Iterator<Item = &str> {
+        self.metadata
+            .shards
+            .iter()
+            .map(|descriptor| descriptor.perspective.as_str())
+    }
+
+    pub fn load(&self, perspective: &str) -> io::Result<MappedShardHandle> {
+        {
+            let mut cache = self
+                .cache
+                .lock()
+                .map_err(|_| io::Error::other("immutable shard cache lock is poisoned"))?;
+            cache.clock += 1;
+            let now = cache.clock;
+            if let Some(entry) = cache.entries.get_mut(perspective) {
+                entry.last_used = now;
+                let shard = Arc::clone(&entry.shard);
+                cache.hits += 1;
+                return Ok(shard);
+            }
+        }
+
+        let shard = Arc::new(Mutex::new(self.load_uncached(perspective)?));
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| io::Error::other("immutable shard cache lock is poisoned"))?;
+        cache.loads += 1;
+        if cache.entries.len() == cache.capacity {
+            let oldest = cache
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(perspective, _)| perspective.clone())
+                .expect("a full positive-capacity cache has an entry");
+            cache.entries.remove(&oldest);
+            cache.evictions += 1;
+        }
+        let now = cache.clock;
+        cache.entries.insert(
+            perspective.to_owned(),
+            CachedShard {
+                shard: Arc::clone(&shard),
+                last_used: now,
+            },
+        );
+        Ok(shard)
+    }
+
+    pub fn cache_stats(&self) -> ShardCacheStats {
+        let cache = self
+            .cache
+            .lock()
+            .expect("immutable shard cache lock is poisoned");
+        ShardCacheStats {
+            hits: cache.hits,
+            loads: cache.loads,
+            evictions: cache.evictions,
+            resident: cache.entries.len(),
+            capacity: cache.capacity,
+        }
+    }
+
+    pub fn cached_perspectives(&self) -> Vec<String> {
+        let cache = self
+            .cache
+            .lock()
+            .expect("immutable shard cache lock is poisoned");
+        let mut perspectives: Vec<_> = cache.entries.keys().cloned().collect();
+        perspectives.sort();
+        perspectives
+    }
+
+    fn load_uncached(&self, perspective: &str) -> io::Result<MappedShardIndex> {
+        let descriptor = self.by_perspective.get(perspective).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no immutable shard for {perspective}"),
+            )
+        })?;
+        let directory = self.root.join(&descriptor.directory);
+        let expected_directory = format!("shards/{}", descriptor.perspective_id);
+        if descriptor.directory != expected_directory
+            || descriptor.metadata_file != SHARD_METADATA_FILE
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unsafe shard location for {perspective}"),
+            ));
+        }
+        let metadata: ShardMetadata =
+            shard_format::read_json(&directory.join(&descriptor.metadata_file))?;
+        if metadata.format_version != SHARD_FORMAT_VERSION
+            || metadata.perspective != perspective
+            || metadata.perspective_id != descriptor.perspective_id
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("incompatible shard metadata for {perspective}"),
+            ));
+        }
+        if metadata.maps.len() != 3 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("shard {perspective} must contain exactly three maps"),
+            ));
+        }
+        for name in ["primary", "property-name", "perspectives"] {
+            let maps: Vec<_> = metadata
+                .maps
+                .iter()
+                .filter(|map| map.name == name)
+                .collect();
+            if maps.len() != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("shard {perspective} requires exactly one {name} map"),
+                ));
+            }
+            validate_map(&directory, maps[0], RecordValue::SIZE)?;
+        }
+        let open_map = |name: &str| {
+            let map = metadata
+                .maps
+                .iter()
+                .find(|map| map.name == name)
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, format!("missing {name} map"))
+                })?;
+            MappedMap::open(&directory, map)
+        };
+        Ok(MappedShardIndex {
+            perspective: perspective.to_owned(),
+            primary: open_map("primary")?,
+            property_name: open_map("property-name")?,
+            perspectives: open_map("perspectives")?,
+            symbols: Arc::clone(&self.symbols),
+            payloads: Arc::clone(&self.payloads),
+        })
+    }
+}
+
+impl MappedShardIndex {
+    pub fn perspective(&self) -> &str {
+        &self.perspective
+    }
+
+    fn symbol(&self, id: u64) -> String {
+        self.symbols
+            .get(id)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("#{id:016x}"))
+    }
+
+    fn payload(&self, id: u64) -> Option<String> {
+        (id != 0).then(|| {
+            self.payloads
+                .get(id)
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("#{id:016x}"))
+        })
+    }
+
+    fn require_perspective(&self, perspective: &str) -> io::Result<()> {
+        if self.perspective == perspective {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "loaded shard is {}, query requested {perspective}",
+                    self.perspective
+                ),
+            ))
+        }
+    }
+
+    pub fn query_properties(&self, perspective: &str, concept: &str) -> io::Result<Vec<ResultRow>> {
+        let mut rows = Vec::new();
+        self.visit_properties(perspective, concept, |row| {
+            rows.push(row);
+            Ok(VisitControl::Continue)
+        })?;
+        Ok(rows)
+    }
+
+    pub fn visit_properties(
+        &self,
+        perspective: &str,
+        concept: &str,
+        mut visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+    ) -> io::Result<VisitControl> {
+        self.require_perspective(perspective)?;
+        let mut prefix = Vec::with_capacity(9);
+        push_id(&mut prefix, stable_id(concept));
+        prefix.push(PROPERTY);
+        self.primary.visit_at(
+            &prefix,
+            |key, value| ResultRow {
+                concept: concept.to_owned(),
+                family: "property",
+                feature: self.symbol(id_at(key, 0)),
+                world: (key.get(8) == Some(&PROPERTY_WORLD)).then(|| self.symbol(id_at(key, 9))),
+                payload: None,
+                evidence: self.symbol(value.evidence),
+                strength: value.strength as f32 / 1000.0,
+                confidence: value.confidence as f32 / 1000.0,
+                payload_strength: None,
+                payload_confidence: None,
+                payload_evidence: None,
+                evaluation_perspective: None,
+                provenance: self.payload(value.provenance),
+                origin: origin_name(value.origin),
+                payload_provenance: None,
+                payload_origin: None,
+            },
+            |row| {
+                if row.world.is_some() {
+                    Ok(VisitControl::Continue)
+                } else {
+                    visitor(row)
+                }
+            },
+        )
+    }
+
+    pub fn query_worlds(
+        &self,
+        perspective: &str,
+        concept: &str,
+        property: &str,
+    ) -> io::Result<Vec<ResultRow>> {
+        let mut rows = Vec::new();
+        self.visit_worlds(perspective, concept, property, |row| {
+            rows.push(row);
+            Ok(VisitControl::Continue)
+        })?;
+        Ok(rows)
+    }
+
+    pub fn visit_worlds(
+        &self,
+        perspective: &str,
+        concept: &str,
+        property: &str,
+        visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+    ) -> io::Result<VisitControl> {
+        self.require_perspective(perspective)?;
+        let mut prefix = Vec::with_capacity(18);
+        push_id(&mut prefix, stable_id(concept));
+        prefix.push(PROPERTY);
+        push_id(&mut prefix, stable_id(property));
+        prefix.push(PROPERTY_WORLD);
+        self.primary.visit_at(
+            &prefix,
+            |key, value| ResultRow {
+                concept: concept.to_owned(),
+                family: "property-world",
+                feature: property.to_owned(),
+                world: Some(self.symbol(id_at(key, 0))),
+                payload: None,
+                evidence: self.symbol(value.evidence),
+                strength: value.strength as f32 / 1000.0,
+                confidence: value.confidence as f32 / 1000.0,
+                payload_strength: None,
+                payload_confidence: None,
+                payload_evidence: None,
+                evaluation_perspective: (value.world_perspective != 0)
+                    .then(|| self.symbol(value.world_perspective)),
+                provenance: self.payload(value.provenance),
+                origin: origin_name(value.origin),
+                payload_provenance: None,
+                payload_origin: None,
+            },
+            visitor,
+        )
+    }
+
+    pub fn query_property_name(&self, property: &str) -> io::Result<Vec<ResultRow>> {
+        let mut rows = Vec::new();
+        self.visit_property_name(property, |row| {
+            rows.push(row);
+            Ok(VisitControl::Continue)
+        })?;
+        Ok(rows)
+    }
+
+    pub fn visit_property_name(
+        &self,
+        property: &str,
+        visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+    ) -> io::Result<VisitControl> {
+        let mut prefix = Vec::with_capacity(8);
+        push_id(&mut prefix, stable_id(property));
+        self.property_name.visit_at(
+            &prefix,
+            |key, value| ResultRow {
+                concept: self.symbol(id_at(key, 8)),
+                family: "property-name",
+                feature: property.to_owned(),
+                world: Some(self.symbol(id_at(key, 0))),
+                payload: None,
+                evidence: self.symbol(value.evidence),
+                strength: value.strength as f32 / 1000.0,
+                confidence: value.confidence as f32 / 1000.0,
+                payload_strength: None,
+                payload_confidence: None,
+                payload_evidence: None,
+                evaluation_perspective: (value.world_perspective != 0)
+                    .then(|| self.symbol(value.world_perspective)),
+                provenance: self.payload(value.provenance),
+                origin: origin_name(value.origin),
+                payload_provenance: None,
+                payload_origin: None,
+            },
+            visitor,
+        )
+    }
+
+    pub fn query_algebra(&self, concept: &str, family: &str) -> io::Result<Vec<ResultRow>> {
+        let mut rows = Vec::new();
+        self.visit_algebra(concept, family, |row| {
+            rows.push(row);
+            Ok(VisitControl::Continue)
+        })?;
+        Ok(rows)
+    }
+
+    pub fn visit_algebra(
+        &self,
+        concept: &str,
+        family: &str,
+        visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+    ) -> io::Result<VisitControl> {
+        let tag = match family {
+            "sort" => SORT,
+            "operation" => OPERATION,
+            "predicate" => PREDICATE,
+            "axiom" => AXIOM,
+            _ => return Ok(VisitControl::Continue),
+        };
+        let mut prefix = Vec::with_capacity(9);
+        push_id(&mut prefix, stable_id(concept));
+        prefix.push(tag);
+        self.primary.visit_at(
+            &prefix,
+            |key, value| {
+                let feature_id = id_at(key, 0);
+                ResultRow {
+                    concept: concept.to_owned(),
+                    family: match tag {
+                        SORT => "sort",
+                        OPERATION => "operation",
+                        PREDICATE => "predicate",
+                        AXIOM => "axiom",
+                        _ => unreachable!(),
+                    },
+                    feature: self
+                        .symbols
+                        .get(feature_id)
+                        .or_else(|| self.payloads.get(feature_id))
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("#{feature_id:016x}")),
+                    world: None,
+                    payload: self.payload(value.payload),
+                    evidence: self.symbol(value.evidence),
+                    strength: value.strength as f32 / 1000.0,
+                    confidence: value.confidence as f32 / 1000.0,
+                    payload_strength: (value.payload_strength != 0)
+                        .then_some(value.payload_strength as f32 / 1000.0),
+                    payload_confidence: (value.payload_confidence != 0)
+                        .then_some(value.payload_confidence as f32 / 1000.0),
+                    payload_evidence: (value.payload_evidence != 0)
+                        .then(|| self.symbol(value.payload_evidence)),
+                    evaluation_perspective: None,
+                    provenance: self.payload(value.provenance),
+                    origin: origin_name(value.origin),
+                    payload_provenance: self.payload(value.payload_provenance),
+                    payload_origin: origin_name(value.payload_origin),
+                }
+            },
+            visitor,
+        )
+    }
+
+    pub fn query_perspective_relations(&self, family: &str) -> io::Result<Vec<ResultRow>> {
+        let mut rows = Vec::new();
+        self.visit_perspective_relations(family, |row| {
+            rows.push(row);
+            Ok(VisitControl::Continue)
+        })?;
+        Ok(rows)
+    }
+
+    pub fn visit_perspective_relations(
+        &self,
+        family: &str,
+        visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+    ) -> io::Result<VisitControl> {
+        let (tag, family) = match family {
+            "definition" => (PERSPECTIVE_DEFINITION, "perspective-definition"),
+            "subperspective" => (SUBPERSPECTIVE, "subperspective"),
+            "match" => (PERSPECTIVE_MATCH, "perspective-match"),
+            _ => return Ok(VisitControl::Continue),
+        };
+        self.perspectives.visit_at(
+            &[tag],
+            |key, value| ResultRow {
+                concept: self.perspective.clone(),
+                family,
+                feature: self.symbol(id_at(key, 0)),
+                world: None,
+                payload: (tag == PERSPECTIVE_MATCH).then(|| self.symbol(id_at(key, 8))),
+                evidence: self.symbol(value.evidence),
+                strength: value.strength as f32 / 1000.0,
+                confidence: value.confidence as f32 / 1000.0,
+                payload_strength: None,
+                payload_confidence: None,
+                payload_evidence: None,
+                evaluation_perspective: None,
+                provenance: self.payload(value.provenance),
+                origin: origin_name(value.origin),
+                payload_provenance: None,
+                payload_origin: None,
+            },
+            visitor,
+        )
+    }
+
+    pub fn build_specification(&self, concept: &str) -> io::Result<Vec<ResultRow>> {
+        let mut rows = Vec::new();
+        self.visit_specification(concept, |row| {
+            rows.push(row);
+            Ok(VisitControl::Continue)
+        })?;
+        Ok(rows)
+    }
+
+    pub fn visit_specification(
+        &self,
+        concept: &str,
+        mut visitor: impl FnMut(ResultRow) -> io::Result<VisitControl>,
+    ) -> io::Result<VisitControl> {
+        for family in ["sort", "operation", "predicate", "axiom"] {
+            if self.visit_algebra(concept, family, &mut visitor)? == VisitControl::Stop {
+                return Ok(VisitControl::Stop);
+            }
+        }
+
+        let mut stopped = false;
+        self.visit_properties(&self.perspective, concept, |property| {
+            if self.visit_worlds(&self.perspective, concept, &property.feature, &mut visitor)?
+                == VisitControl::Stop
+            {
+                stopped = true;
+                Ok(VisitControl::Stop)
+            } else {
+                Ok(VisitControl::Continue)
+            }
+        })?;
+        if stopped {
+            return Ok(VisitControl::Stop);
+        }
+        self.visit_properties(&self.perspective, concept, visitor)
+    }
 }
 
 #[derive(Default)]
@@ -756,6 +1411,72 @@ impl Index {
         Ok(())
     }
 
+    /// Compile canonical JSONL in bounded-memory passes.
+    ///
+    /// The passes deliberately mirror the reference resolution graph: provenance and perspective
+    /// relations first, declarations second, and worlds/signatures last. Input order therefore has
+    /// no effect on the resulting index, while no collection of source records is retained.
+    pub fn ingest_canonical_jsonl(
+        &mut self,
+        path: &Path,
+        stats: &mut BuildStats,
+    ) -> io::Result<u64> {
+        let records = visit_jsonl_file(path, |line_number, record| {
+            let provenance = record.provenance_line()?;
+            self.ingest_provenance_line(&provenance, stats)
+                .map_err(|error| jsonl_ingest_error(line_number, error))?;
+            if matches!(
+                record.kind,
+                CanonicalKind::ClassifiedPerspective
+                    | CanonicalKind::Subperspective
+                    | CanonicalKind::PerspectiveMatch
+            ) {
+                let fact = record.fact_line()?;
+                self.ingest_perspective_line(&fact, stats)
+                    .map_err(|error| jsonl_ingest_error(line_number, error))?;
+            }
+            Ok(())
+        })?;
+
+        visit_jsonl_file(path, |line_number, record| {
+            let fact = record.fact_line()?;
+            let result = match record.kind {
+                CanonicalKind::HasScopedProperty => self.ingest_property_line(&fact, stats),
+                CanonicalKind::HasSort
+                | CanonicalKind::HasOperation
+                | CanonicalKind::HasPredicate
+                | CanonicalKind::HasAxiom => self.ingest_algebra_line(&fact, stats),
+                _ => return Ok(()),
+            };
+            if !result.map_err(|error| jsonl_ingest_error(line_number, error))? {
+                return Err(jsonl_ingest_error(
+                    line_number,
+                    io::Error::new(io::ErrorKind::InvalidData, "record was not indexed"),
+                ));
+            }
+            Ok(())
+        })?;
+
+        visit_jsonl_file(path, |line_number, record| {
+            let fact = record.fact_line()?;
+            let result = match record.kind {
+                CanonicalKind::ScopedPropertyHoldsIn => self.ingest_property_line(&fact, stats),
+                CanonicalKind::OperationSignature | CanonicalKind::PredicateSignature => {
+                    self.ingest_algebra_line(&fact, stats)
+                }
+                _ => return Ok(()),
+            };
+            if !result.map_err(|error| jsonl_ingest_error(line_number, error))? {
+                return Err(jsonl_ingest_error(
+                    line_number,
+                    io::Error::new(io::ErrorKind::InvalidData, "record was not indexed"),
+                ));
+            }
+            Ok(())
+        })?;
+        Ok(records)
+    }
+
     fn symbol(&self, id: u64) -> String {
         self.symbols
             .get(&id)
@@ -1010,11 +1731,14 @@ impl Index {
         )?;
         write_dictionary(root.join("symbols.tsv"), &self.symbols)?;
         write_dictionary(root.join("payloads.tsv"), &self.payloads)?;
+        let symbol_dictionary = write_mapped_dictionary(root, "symbols", &self.symbols)?;
+        let payload_dictionary = write_mapped_dictionary(root, "payloads", &self.payloads)?;
         let mut manifest = BufWriter::new(File::create(root.join("manifest.tsv"))?);
         writeln!(
             manifest,
             "# perspective_id\tperspective\tprimary_paths\tproperty_name_paths\tperspective_paths"
         )?;
+        let mut descriptors = Vec::with_capacity(self.shards.len());
         let mut shard_ids: Vec<_> = self.shards.keys().copied().collect();
         shard_ids.sort_unstable();
         for id in shard_ids {
@@ -1025,12 +1749,45 @@ impl Index {
             let primary_count = save_map(&shard.primary, &dir.join("primary"))?;
             let inverted_count = save_map(&shard.property_name, &dir.join("property-name"))?;
             let perspective_count = save_map(&shard.perspectives, &dir.join("perspectives"))?;
+            let perspective = self.symbol(id);
+            let metadata = ShardMetadata {
+                format_version: SHARD_FORMAT_VERSION.to_owned(),
+                perspective_id: name.clone(),
+                perspective: perspective.clone(),
+                maps: vec![
+                    map_metadata(&dir, "primary", primary_count, RecordValue::SIZE)?,
+                    map_metadata(&dir, "property-name", inverted_count, RecordValue::SIZE)?,
+                    map_metadata(&dir, "perspectives", perspective_count, RecordValue::SIZE)?,
+                ],
+            };
+            write_json(&dir.join(SHARD_METADATA_FILE), &metadata)?;
+            descriptors.push(ShardDescriptor {
+                perspective_id: name.clone(),
+                perspective: perspective.clone(),
+                directory: format!("shards/{name}"),
+                metadata_file: SHARD_METADATA_FILE.to_owned(),
+            });
             writeln!(
                 manifest,
                 "{id:016x}\t{}\t{primary_count}\t{inverted_count}\t{perspective_count}",
-                self.symbol(id)
+                perspective
             )?;
         }
+        write_json(
+            &root.join(INDEX_METADATA_FILE),
+            &IndexMetadata {
+                format_version: INDEX_FORMAT_VERSION.to_owned(),
+                contract_version: CONTRACT_VERSION.to_owned(),
+                shard_format_version: SHARD_FORMAT_VERSION.to_owned(),
+                record_value_size: RecordValue::SIZE,
+                shard_count: descriptors.len(),
+                symbols: file_metadata(root, "symbols.tsv")?,
+                payloads: file_metadata(root, "payloads.tsv")?,
+                symbol_dictionary,
+                payload_dictionary,
+                shards: descriptors,
+            },
+        )?;
         let mut summary = BufWriter::new(File::create(root.join("build-stats.txt"))?);
         writeln!(summary, "property_facts={}", stats.property_facts)?;
         writeln!(summary, "world_facts={}", stats.world_facts)?;
@@ -1087,6 +1844,13 @@ impl Index {
     }
 }
 
+fn jsonl_ingest_error(line_number: u64, error: io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("canonical JSONL line {line_number}: {error}"),
+    )
+}
+
 fn validate_index_version(root: &Path) -> io::Result<()> {
     let contract = fs::read_to_string(root.join("contract-version.txt"))?;
     let format = fs::read_to_string(root.join("index-format-version.txt"))?;
@@ -1138,7 +1902,26 @@ fn save_map(map: &PathMap<RecordValue>, base: &Path) -> io::Result<usize> {
             .expect("writing adjacent values file");
     })?;
     values.flush()?;
+    save_act_map(map, base)?;
     Ok(serialized.path_count)
+}
+
+fn save_act_map(map: &PathMap<RecordValue>, base: &Path) -> io::Result<()> {
+    let next_index = Cell::new(0u64);
+    let values = RefCell::new(BufWriter::new(File::create(
+        base.with_extension("act-values"),
+    )?));
+    let tree = ArenaCompactTree::from_zipper(map.read_zipper(), |value| {
+        let index = next_index.get();
+        next_index.set(index + 1);
+        values
+            .borrow_mut()
+            .write_all(&value.bytes())
+            .expect("writing adjacent ACT values file");
+        index
+    });
+    values.into_inner().flush()?;
+    fs::write(base.with_extension("act"), tree.get_data())
 }
 
 fn load_map(base: &Path) -> io::Result<PathMap<RecordValue>> {

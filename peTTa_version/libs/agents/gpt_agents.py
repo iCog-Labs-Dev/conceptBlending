@@ -1,3 +1,4 @@
+import os
 from prompts.double_scope_network import DOUBLE_SCOPE_PROMPT
 from prompts.mirror_network import MIRROR_PROMPT
 from prompts.simplex_network import SIMPLEX_PROMPT
@@ -7,33 +8,97 @@ from prompts.vector_extraction import VECTOR_EXTRACTION_PROMPT
 from prompts.vital_relation_extraction import VITAL_RELATION_PROMPT
 from prompts.context_preprocessing import CONTEXT_PREPROCESSING_PROMPT
 from prompts.good_reason import GOOD_REASON
-from llm_agent import ChatGPTAgent
+from llm_agent import ChatGPTAgent, is_offline_mock_enabled
 from structure_validator import validate_gpt_output
 
 
 llm_agent = ChatGPTAgent()
 
+# Deterministic offline mock structures matching structure_validator patterns for testing when OPENAI_API_KEY is not configured
+OFFLINE_MOCKS = {
+    "gpt_network_selector": "gpt_double_scope",
+    "gpt_simplex": "(Simplex (c1 c2 c3) expand (e1 e2))",
+    "gpt_single_scope": "(SingleScope (c1 c2 c3) expand (e1 e2))",
+    "gpt_double_scope": "(doubleScope (c1 c2 c3) houseboat (e1 e2))",
+    "gpt_mirror": "(Mirror (c1 c2 c3) expand (e1 e2))",
+    "gpt_vector_extraction": "((Concept bat@mammal (Property (p1 1.0) (p2 1.0) (p3 1.0) (p4 1.0) (p5 1.0) (p6 1.0) (p7 1.0) (p8 1.0))) (Concept man@human (Property (p1 1.0) (p2 1.0) (p3 1.0) (p4 1.0) (p5 1.0) (p6 1.0) (p7 1.0) (p8 1.0))))",
+    "gpt_vital_relation": "((vr1 vr2) (vr3 vr4))",
+    "gpt_context_preprocessing": "(Context (c1 1.0) (c2 1.0) (c3 1.0) (c4 1.0) (c5 1.0) (c6 1.0) (c7 1.0) (c8 1.0))",
+    "gpt_good_reason": '{"result": "(1 1 1 1 1 1 1 1)", "reason": "offline test fallback"}',
+}
+
 def use_GPT(prompt):
     print(f"Using GPT with prompt:\n{prompt}\n")
-    messages = [{"role": "system", "content": prompt}]
-    return llm_agent(messages).content.strip()
+    api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+    if not api_key or api_key in {"YOUR_OPENAI_API_KEY_HERE", "None"}:
+        if is_offline_mock_enabled():
+            print("[MOCK] Explicit offline mock active for use_GPT")
+            return "(mock)"
+        raise ValueError(
+            "OPENAI_API_KEY environment variable is not set. To run offline tests, set PETTA_OFFLINE_MOCK=true."
+        )
+
+    try:
+        messages = [{"role": "system", "content": prompt}]
+        return llm_agent(messages).content.strip()
+    except Exception as e:
+        if is_offline_mock_enabled():
+            print(f"[MOCK] Explicit offline mock active for use_GPT (call failed: {e})")
+            return "(mock)"
+        raise e
 
 def _call_with_validation(prompt: str, method: str, retries: int = 3):
     """
     Helper function to call the LLM and validate output structure.
-    Prints a message if retrying due to invalid structure.
+    If offline mocking is explicitly enabled, falls back to deterministic mock
+    responses when OPENAI_API_KEY is missing or authentication fails.
+    In production / local dev, missing API keys or call failures raise errors.
     """
-    for attempt in range(1, retries + 1):
-        messages = [{"role": "system", "content": prompt}]
-        output = llm_agent(messages).content.strip()
-        if validate_gpt_output(output, method):
-            return output
-        else:
-            if attempt < retries:
-                print(f"[{method}] Output invalid, retrying... attempt {attempt}")
-            else:
-                print(f"[{method}] Output invalid, last attempt {attempt} failed")
+    api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+    mock_enabled = is_offline_mock_enabled()
 
+    if not api_key or api_key in {"YOUR_OPENAI_API_KEY_HERE", "None"}:
+        if mock_enabled:
+            print(f"[MOCK] Explicit offline mock active for {method}")
+            if method in OFFLINE_MOCKS:
+                return OFFLINE_MOCKS[method]
+        raise ValueError(
+            "OPENAI_API_KEY environment variable is not set. To run offline tests, set PETTA_OFFLINE_MOCK=true."
+        )
+
+    last_error = None
+    for attempt in range(1, retries + 1):
+        try:
+            messages = [{"role": "system", "content": prompt}]
+            output = llm_agent(messages).content.strip()
+            if validate_gpt_output(output, method):
+                return output
+            else:
+                if attempt < retries:
+                    print(f"[{method}] Output invalid, retrying... attempt {attempt}")
+                else:
+                    print(f"[{method}] Output invalid, last attempt {attempt} failed")
+        except Exception as e:
+            last_error = e
+            err_str = str(e)
+            if "AuthenticationError" in type(e).__name__ or "API key" in err_str or "401" in err_str or isinstance(e, RuntimeError):
+                if mock_enabled:
+                    print(f"[MOCK] Explicit offline mock active for {method} (authentication failed: {e})")
+                    if method in OFFLINE_MOCKS:
+                        return OFFLINE_MOCKS[method]
+                raise e
+            if attempt == retries:
+                if mock_enabled:
+                    print(f"[MOCK] Explicit offline mock active for {method} (all retries failed: {e})")
+                    if method in OFFLINE_MOCKS:
+                        return OFFLINE_MOCKS[method]
+                raise e
+
+    if mock_enabled and method in OFFLINE_MOCKS:
+        print(f"[MOCK] Explicit offline mock active for {method} (invalid output after retries)")
+        return OFFLINE_MOCKS[method]
+    if last_error:
+        raise last_error
     raise ValueError(f"Failed to generate valid {method} output after {retries} retries")
 
 def gpt_good_reason(blend, properties, context):

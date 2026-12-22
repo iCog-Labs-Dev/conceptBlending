@@ -14,12 +14,17 @@ typedef struct {
 
 typedef struct {
     uint8_t family;
+    byte_slice_t concept;
     byte_slice_t feature;
     byte_slice_t world;
     byte_slice_t evaluation_perspective;
     byte_slice_t payload;
     byte_slice_t evidence;
     byte_slice_t payload_evidence;
+    byte_slice_t provenance;
+    byte_slice_t origin;
+    byte_slice_t payload_provenance;
+    byte_slice_t payload_origin;
     double strength;
     double confidence;
     double payload_strength;
@@ -31,14 +36,20 @@ typedef int (*row_visitor_t)(void *context, const row_view_t *row);
 
 extern char *rust_pathmap_kb_visit(const char *command, const char *input,
                                    row_visitor_t visitor, void *context);
+extern char *rust_pathmap_kb_visit_limited(const char *command, const char *input,
+                                           uint64_t max_rows,
+                                           row_visitor_t visitor, void *context);
 
 typedef struct {
-    term_t groups[6];
-    term_t tails[6];
+    term_t groups[10];
+    term_t tails[10];
     term_t flat;
     term_t flat_tail;
     predicate_t sread;
+    int detailed;
 } row_context_t;
+
+#define ROW_FAMILY_COUNT 10
 
 #define PARSED_CACHE_BUCKETS 4096
 
@@ -167,18 +178,32 @@ static int put_tv(term_t term, double strength, double confidence)
            put_list(term, (term_t[]){items, items + 1, items + 2}, 3);
 }
 
+static int put_metadata(row_context_t *context, term_t term,
+                        const row_view_t *row)
+{
+    term_t items = PL_new_term_refs(5);
+    return PL_put_atom_chars(items, "metadata") &&
+           put_parsed_slice(context, items + 1, row->provenance) &&
+           put_atom_slice(items + 2, row->origin) &&
+           put_parsed_slice(context, items + 3, row->payload_provenance) &&
+           put_atom_slice(items + 4, row->payload_origin) &&
+           put_list(term, (term_t[]){items, items + 1, items + 2, items + 3,
+                                     items + 4}, 5);
+}
+
 static int put_row(row_context_t *context, term_t term,
                    const row_view_t *row)
 {
     static const char *tags[] = {
         "sort-row", "operation", "predicate", "axiom", "property",
-        "property-world"
+        "property-world", "property-name", "perspective-definition",
+        "subperspective", "perspective-match"
     };
-    if (row->family >= 6) {
+    if (row->family >= ROW_FAMILY_COUNT) {
         return FALSE;
     }
 
-    term_t items = PL_new_term_refs(7);
+    term_t items = PL_new_term_refs(8);
     if (!PL_put_atom_chars(items, tags[row->family])) {
         return FALSE;
     }
@@ -208,10 +233,15 @@ static int put_row(row_context_t *context, term_t term,
             !put_atom_slice(items + 6, row->payload_evidence)) {
             return FALSE;
         }
-        return put_list(term,
-                        (term_t[]){items, items + 1, items + 2, items + 3,
-                                   items + 4, items + 5, items + 6},
-                        7);
+        if (context->detailed) {
+            if (!put_metadata(context, items + 7, row)) return FALSE;
+            return put_list(term,
+                            (term_t[]){items, items + 1, items + 2, items + 3,
+                                       items + 4, items + 5, items + 6, items + 7},
+                            8);
+        }
+        return put_list(term, (term_t[]){items, items + 1, items + 2, items + 3,
+                                         items + 4, items + 5, items + 6}, 7);
     }
 
     if (row->family == 5) {
@@ -221,18 +251,73 @@ static int put_row(row_context_t *context, term_t term,
             !put_atom_slice(items + 5, row->evidence)) {
             return FALSE;
         }
+        if (context->detailed) {
+            if (!put_metadata(context, items + 6, row)) return FALSE;
+            return put_list(term,
+                            (term_t[]){items, items + 1, items + 2, items + 3,
+                                       items + 4, items + 5, items + 6}, 7);
+        }
+        return put_list(term, (term_t[]){items, items + 1, items + 2, items + 3,
+                                         items + 4, items + 5}, 6);
+    }
+
+
+    if (row->family == 6) {
+        if (!put_atom_slice(items + 1, row->concept) ||
+            !put_atom_slice(items + 2, row->feature) ||
+            !put_atom_slice(items + 3, row->world) ||
+            !put_atom_slice(items + 4, row->evaluation_perspective) ||
+            !put_tv(items + 5, row->strength, row->confidence) ||
+            !put_atom_slice(items + 6, row->evidence)) {
+            return FALSE;
+        }
+        if (context->detailed) {
+            if (!put_metadata(context, items + 7, row)) return FALSE;
+            return put_list(term,
+                            (term_t[]){items, items + 1, items + 2, items + 3,
+                                       items + 4, items + 5, items + 6, items + 7},
+                            8);
+        }
         return put_list(term,
                         (term_t[]){items, items + 1, items + 2, items + 3,
-                                   items + 4, items + 5},
-                        6);
+                                   items + 4, items + 5, items + 6}, 7);
+    }
+
+    if (row->family >= 7) {
+        if (!put_atom_slice(items + 1, row->concept) ||
+            !put_atom_slice(items + 2, row->feature)) {
+            return FALSE;
+        }
+        size_t next = 3;
+        if (row->family == 9) {
+            if (!put_atom_slice(items + next, row->payload)) return FALSE;
+            ++next;
+        }
+        if (!put_tv(items + next, row->strength, row->confidence) ||
+            !put_atom_slice(items + next + 1, row->evidence)) {
+            return FALSE;
+        }
+        next += 2;
+        if (context->detailed) {
+            if (!put_metadata(context, items + next, row)) return FALSE;
+            ++next;
+        }
+        return put_list(term,
+                        (term_t[]){items, items + 1, items + 2, items + 3,
+                                   items + 4, items + 5, items + 6, items + 7},
+                        next);
     }
 
     if (!put_tv(items + 2, row->strength, row->confidence) ||
         !put_atom_slice(items + 3, row->evidence)) {
         return FALSE;
     }
-    return put_list(term, (term_t[]){items, items + 1, items + 2, items + 3},
-                    4);
+    if (context->detailed) {
+        if (!put_metadata(context, items + 4, row)) return FALSE;
+        return put_list(term, (term_t[]){items, items + 1, items + 2, items + 3,
+                                         items + 4}, 5);
+    }
+    return put_list(term, (term_t[]){items, items + 1, items + 2, items + 3}, 4);
 }
 
 static int append_row(term_t tail, term_t row)
@@ -280,8 +365,8 @@ static foreign_t pl_pathmap_kb(term_t command_term, term_t input_term,
     return unified;
 }
 
-static foreign_t pl_pathmap_kb_typed(term_t command_term, term_t input_term,
-                                     term_t output_term)
+static foreign_t pathmap_kb_typed_impl(term_t command_term, term_t input_term,
+                                       uint64_t max_rows, term_t output_term)
 {
     char *command;
     char *input;
@@ -295,7 +380,7 @@ static foreign_t pl_pathmap_kb_typed(term_t command_term, term_t input_term,
         return FALSE;
     }
 
-    for (size_t family = 0; family < 6; ++family) {
+    for (size_t family = 0; family < ROW_FAMILY_COUNT; ++family) {
         context.groups[family] = PL_new_term_ref();
         context.tails[family] = PL_new_term_ref();
         if (!PL_put_variable(context.groups[family]) ||
@@ -310,15 +395,17 @@ static foreign_t pl_pathmap_kb_typed(term_t command_term, term_t input_term,
         return FALSE;
     }
     context.sread = PL_predicate("sread", 2, NULL);
+    context.detailed = strstr(command, "-detailed") != NULL;
 
-    char *error = rust_pathmap_kb_visit(command, input, visit_row, &context);
+    char *error = rust_pathmap_kb_visit_limited(command, input, max_rows,
+                                                visit_row, &context);
     if (error) {
         PL_warning("%s", error);
         rust_pathmap_kb_string_free(error);
         return FALSE;
     }
 
-    for (size_t family = 0; family < 6; ++family) {
+    for (size_t family = 0; family < ROW_FAMILY_COUNT; ++family) {
         if (!PL_unify_nil(context.tails[family])) {
             return FALSE;
         }
@@ -327,7 +414,7 @@ static foreign_t pl_pathmap_kb_typed(term_t command_term, term_t input_term,
         return FALSE;
     }
 
-    if (strcmp(command, "build-specification") == 0) {
+    if (strncmp(command, "build-specification", strlen("build-specification")) == 0) {
         term_t tag = PL_new_term_ref();
         term_t result = PL_new_term_ref();
         if (!PL_put_atom_chars(tag, "specification") ||
@@ -343,8 +430,29 @@ static foreign_t pl_pathmap_kb_typed(term_t command_term, term_t input_term,
     return PL_unify(output_term, context.flat);
 }
 
+static foreign_t pl_pathmap_kb_typed(term_t command_term, term_t input_term,
+                                     term_t output_term)
+{
+    return pathmap_kb_typed_impl(command_term, input_term, 0, output_term);
+}
+
+static foreign_t pl_pathmap_kb_typed_limited(term_t command_term,
+                                             term_t input_term,
+                                             term_t limit_term,
+                                             term_t output_term)
+{
+    int64_t limit;
+    if (!PL_get_int64(limit_term, &limit) || limit < 0) {
+        return PL_type_error("non_negative_integer", limit_term);
+    }
+    return pathmap_kb_typed_impl(command_term, input_term, (uint64_t)limit,
+                                 output_term);
+}
+
 install_t install(void)
 {
     PL_register_foreign("pathmap_kb", 3, pl_pathmap_kb, 0);
     PL_register_foreign("pathmap_kb_typed", 3, pl_pathmap_kb_typed, 0);
+    PL_register_foreign("pathmap_kb_typed_limited", 4,
+                        pl_pathmap_kb_typed_limited, 0);
 }

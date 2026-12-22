@@ -1,4 +1,4 @@
-use perspective_pathmap_prototype::{BuildStats, Index, ResultRow, stable_id};
+use perspective_pathmap_prototype::{BuildStats, ImmutableShardStore, Index, ResultRow, stable_id};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -7,7 +7,7 @@ use std::time::Instant;
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  perspective-pathmap-prototype build --property-kb FILE --algebraic-kb FILE --out DIR [--limit-per-kind N]\n  perspective-pathmap-prototype benchmark --index DIR --perspective P --concept C [--iterations N] [--extensions N]\n  perspective-pathmap-prototype properties --index DIR --perspective P --concept C\n  perspective-pathmap-prototype worlds --index DIR --perspective P --concept C --property NAME\n  perspective-pathmap-prototype property-name --index DIR --perspective P --property NAME\n  perspective-pathmap-prototype algebra --index DIR --perspective P --concept C --family sort|operation|predicate|axiom\n  perspective-pathmap-prototype perspective-relations --index DIR --perspective P --family definition|subperspective|match"
+        "usage:\n  perspective-pathmap-prototype build --property-kb FILE --algebraic-kb FILE --out DIR [--limit-per-kind N]\n  perspective-pathmap-prototype build-jsonl --input FILE --out DIR\n  perspective-pathmap-prototype benchmark --index DIR --perspective P --concept C [--iterations N] [--extensions N]\n  perspective-pathmap-prototype properties --index DIR --perspective P --concept C\n  perspective-pathmap-prototype worlds --index DIR --perspective P --concept C --property NAME\n  perspective-pathmap-prototype property-name --index DIR --perspective P --property NAME\n  perspective-pathmap-prototype algebra --index DIR --perspective P --concept C --family sort|operation|predicate|axiom\n  perspective-pathmap-prototype perspective-relations --index DIR --perspective P --family definition|subperspective|match"
     );
     std::process::exit(2)
 }
@@ -114,12 +114,32 @@ fn main() -> io::Result<()> {
         );
         return Ok(());
     }
+    if command == "build-jsonl" {
+        let build_start = Instant::now();
+        let mut index = Index::default();
+        let mut stats = BuildStats::default();
+        let input = PathBuf::from(required(&args, "--input"));
+        let records = index.ingest_canonical_jsonl(&input, &mut stats)?;
+        let out = PathBuf::from(required(&args, "--out"));
+        index.save(&out, stats)?;
+        let build_elapsed_ms = build_start.elapsed().as_secs_f64() * 1000.0;
+        let peak_rss = peak_rss_kib().unwrap_or(0);
+        let mut summary = OpenOptions::new()
+            .append(true)
+            .open(out.join("build-stats.txt"))?;
+        writeln!(summary, "canonical_records={records}")?;
+        writeln!(summary, "build_elapsed_ms={build_elapsed_ms:.3}")?;
+        writeln!(summary, "peak_rss_kib={peak_rss}")?;
+        eprintln!(
+            "compiled {records} canonical records into {} perspective shards at {}; build_elapsed_ms={build_elapsed_ms:.3} peak_rss_kib={peak_rss}",
+            index.shards.len(),
+            out.display(),
+        );
+        return Ok(());
+    }
 
     let root = PathBuf::from(required(&args, "--index"));
     let perspective = required(&args, "--perspective");
-    let load_start = Instant::now();
-    let mut index = Index::load_shard(&root, &perspective)?;
-    let load_time = load_start.elapsed();
     if command == "benchmark" {
         let concept = required(&args, "--concept");
         let iterations = option(&args, "--iterations")
@@ -131,6 +151,48 @@ fn main() -> io::Result<()> {
         if iterations == 0 {
             usage();
         }
+        if extensions == 0 {
+            let load_start = Instant::now();
+            let store = ImmutableShardStore::open(&root)?;
+            let shard = store.load(&perspective)?;
+            let index = shard
+                .lock()
+                .map_err(|_| io::Error::other("mapped shard lock is poisoned"))?;
+            let load_time = load_start.elapsed();
+            let warm_rows = index.build_specification(&concept)?;
+            let row_count = warm_rows.len();
+            let query_start = Instant::now();
+            let mut checksum = 0u64;
+            for _ in 0..iterations {
+                let rows = index.build_specification(&concept)?;
+                assert_eq!(rows.len(), row_count, "unstable specification result count");
+                for row in rows {
+                    checksum = checksum.wrapping_add(
+                        stable_id(&row.feature).rotate_left((row.family.len() % 64) as u32),
+                    );
+                    if let Some(world) = row.world {
+                        checksum = checksum.wrapping_add(stable_id(&world));
+                    }
+                }
+            }
+            let query_time = query_start.elapsed();
+            println!(
+                "backend=pathmap-mmap load_ms={:.3} rows={} iterations={} query_total_ms={:.3} query_mean_us={:.3} checksum={} extension_count=0 extension_ms=0.000 extension_query_us=0.000 peak_rss_kib={}",
+                load_time.as_secs_f64() * 1000.0,
+                row_count,
+                iterations,
+                query_time.as_secs_f64() * 1000.0,
+                query_time.as_secs_f64() * 1_000_000.0 / iterations as f64,
+                checksum,
+                peak_rss_kib().unwrap_or(0),
+            );
+            return Ok(());
+        }
+
+        // The extension benchmark intentionally uses the mutable in-memory reference index.
+        let load_start = Instant::now();
+        let mut index = Index::load_shard(&root, &perspective)?;
+        let load_time = load_start.elapsed();
         let warm_rows = index.build_specification(&perspective, &concept);
         let row_count = warm_rows.len();
         let query_start = Instant::now();
@@ -172,22 +234,25 @@ fn main() -> io::Result<()> {
         );
         return Ok(());
     }
-    let index = index;
+
+    let store = ImmutableShardStore::open(&root)?;
+    let shard = store.load(&perspective)?;
+    let index = shard
+        .lock()
+        .map_err(|_| io::Error::other("mapped shard lock is poisoned"))?;
     let rows = match command {
-        "properties" => index.query_properties(&perspective, &required(&args, "--concept")),
+        "properties" => index.query_properties(&perspective, &required(&args, "--concept"))?,
         "worlds" => index.query_worlds(
             &perspective,
             &required(&args, "--concept"),
             &required(&args, "--property"),
-        ),
-        "property-name" => index.query_property_name(&perspective, &required(&args, "--property")),
-        "algebra" => index.query_algebra(
-            &perspective,
-            &required(&args, "--concept"),
-            &required(&args, "--family"),
-        ),
+        )?,
+        "property-name" => index.query_property_name(&required(&args, "--property"))?,
+        "algebra" => {
+            index.query_algebra(&required(&args, "--concept"), &required(&args, "--family"))?
+        }
         "perspective-relations" => {
-            index.query_perspective_relations(&perspective, &required(&args, "--family"))
+            index.query_perspective_relations(&required(&args, "--family"))?
         }
         _ => usage(),
     };
