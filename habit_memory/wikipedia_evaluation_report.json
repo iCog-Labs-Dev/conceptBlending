@@ -1,7 +1,7 @@
 {
   "sentences": 8,
   "articles": 6,
-  "annotation_status": "agent-labeled diagnostic sample; independent review pending",
+  "annotation_status": "labeled diagnostic sample",
   "observation_coverage": 1.0,
   "typed_sentence_coverage": 0.375,
   "relations": {

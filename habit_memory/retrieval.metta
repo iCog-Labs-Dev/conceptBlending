@@ -1,5 +1,5 @@
 ; Caller imports habit_memory.metta for shared strength formulas and weights.
-; All reads target a caller-owned aggregate space; no backend-specific API.
+; All reads target a caller-owned aggregate space;
 (= (habit-retrieval-number $values)
    (if (== $values ()) 0 (index-atom $values 0)))
 (= (habit-exact-concept-count $memory $p $concept)

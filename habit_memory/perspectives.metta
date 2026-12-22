@@ -1,4 +1,4 @@
-; Configuration is explicit so these operations do not depend on a storage backend.
+
 (= (habit-perspectives $config)
    (collapse (match $config (Perspective $perspective) $perspective)))
 

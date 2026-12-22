@@ -1,5 +1,5 @@
 ; Caller imports pathmap_storage.py. Save/restore are explicit single-writer
-; checkpoints, not transparent replacements for new-space or match.
+
 (= (habit-pathmap-observation-facts $space)
    (unique-atom (collapse (superpose
       ((match $space (HabitObservation $id) (HabitObservation $id))

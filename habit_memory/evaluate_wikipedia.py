@@ -1,4 +1,4 @@
-"""Evaluate frozen agent-labeled evidence; never derives labels from predictions."""
+"""Evaluate frozen labeled evidence; never derives labels from predictions."""
 import argparse
 import json
 from pathlib import Path

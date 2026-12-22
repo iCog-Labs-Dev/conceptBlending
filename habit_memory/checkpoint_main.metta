@@ -1,5 +1,5 @@
-; Runnable checkpoint demonstration. Edit the selected event below, or import
-; checkpoint_session from another entry point for programmatic selections.
+; Runnable checkpoint
+
 !(import! &self perspectives)
 !(import! &self observations)
 !(import! &self aggregates)

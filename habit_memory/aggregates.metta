@@ -1,5 +1,4 @@
 ; Rebuildable materialized statistics over validated HabitObservation facts.
-; Caller-owned spaces keep the storage boundary independent of SQLite/PathMap.
 
 (= (habit-aggregate-concept-keys $perspective ()) ())
 (= (habit-aggregate-concept-keys $perspective (cons $concept $remaining))
