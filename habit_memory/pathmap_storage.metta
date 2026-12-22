@@ -1,0 +1,28 @@
+; Caller imports pathmap_storage.py. Save/restore are explicit single-writer
+
+(= (habit-pathmap-observation-facts $space)
+   (unique-atom (collapse (superpose
+      ((match $space (HabitObservation $id) (HabitObservation $id))
+       (match $space (ObservationPerspective $id $p) (ObservationPerspective $id $p))
+       (match $space (ObservationSource $id $s) (ObservationSource $id $s))
+       (match $space (ObservedConcept $id $c) (ObservedConcept $id $c))
+       (match $space (ObservedRelation $id $a $r $b) (ObservedRelation $id $a $r $b))
+       (match $space (WikipediaSource $source $url $text) (WikipediaSource $source $url $text)))))))
+(= (save-habit-pathmap! $path $observations $aggregates)
+   (sread (py-call (pathmap_storage.save $path
+      (repr (habit-pathmap-observation-facts $observations))
+      (repr (habit-stored-aggregate-facts $aggregates))))))
+(= (habit-pathmap-add-facts! $space ()) ())
+(= (habit-pathmap-add-facts! $space (cons $fact $remaining))
+   (let $written (add-atom $space $fact)
+      (habit-pathmap-add-facts! $space $remaining)))
+(= (habit-pathmap-restore! $observations $aggregates (PathMapCheckpoint $facts $counts))
+   (if (and (== (habit-pathmap-observation-facts $observations) ())
+            (== (habit-stored-aggregate-facts $aggregates) ()))
+       (let* (($a (habit-pathmap-add-facts! $observations $facts))
+              ($b (habit-pathmap-add-facts! $aggregates $counts)))
+          (PathMapCheckpointLoaded))
+       (PathMapRestoreRejected NonemptySpaces)))
+(= (load-habit-pathmap! $path $observations $aggregates)
+   (let $snapshot (sread (py-call (pathmap_storage.load $path)))
+      (habit-pathmap-restore! $observations $aggregates $snapshot)))

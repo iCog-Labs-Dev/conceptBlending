@@ -547,6 +547,37 @@
       (hs-find-break-entry
          $subproblem $individual $break-entries)))
 
+;; Read current perspective-specific aggregates, including all candidate and
+;; habit-break pairs, rather than requiring a precomputed pair-strength list.
+;; Caller supplies habit_memory.metta and retrieval.metta.
+(= (hs-evaluate-perspective-peircean-entry
+      $candidate $emergence-score $alpha $memory $perspective
+      (CandidateHabitBreakPairs $subproblem $individual $break-pairs))
+   (let* (($names (hs-candidate-property-names $candidate))
+          ($bonus (habit-bonus $memory $perspective $names))
+          ($break (habit-break $memory $perspective $break-pairs))
+          ($quality (peircean-blend-quality $alpha $bonus $break $emergence-score)))
+      (CandidateObjective PeirceanQuality Evaluated $quality
+         (PeirceanEvidence
+            (Perspective $perspective)
+            (Alpha $alpha)
+            (HabitBonus $bonus)
+            (HabitBreak $break)
+            (Synergy $emergence-score)))))
+(= (hs-evaluate-perspective-peircean-entry
+      $candidate $emergence-score $alpha $memory $perspective ())
+   (CandidateObjective PeirceanQuality Blocked 0.0
+      MissingCandidateHabitBreakEvidence))
+
+(= (hs-evaluate-peircean
+      $subproblem $individual $candidate $emergence-score
+      (PerspectivePeirceanEvaluationEvidence
+         $alpha (HabitAtomspace $memory) (Perspective $perspective)
+         (HabitBreakEvidence $break-entries)))
+   (hs-evaluate-perspective-peircean-entry
+      $candidate $emergence-score $alpha $memory $perspective
+      (hs-find-break-entry $subproblem $individual $break-entries)))
+
 ;; --------------------------------------------------------------------------
 ;; Candidate and population traversal
 ;; --------------------------------------------------------------------------

@@ -423,6 +423,15 @@
    (hs-update-habit-memory-from-successful
       $memory $successful $habit-configuration))
 
+;; Generation-aware dispatch keeps the old pure API unchanged. The optional
+;; lifecycle module owns the CheckpointHabitEvolution specialization.
+(= (hs-update-habit-memory $memory $survivors $configuration $generation)
+   (hs-update-search-habits-from-front $memory
+      (hs-global-pareto-front $survivors) $configuration $generation))
+(= (hs-update-search-habits-from-front $memory $front
+      (HabitEvolutionConfiguration $gamma) $generation)
+   (hs-update-habit-memory-from-front $memory $front (HabitEvolutionConfiguration $gamma)))
+
 (= (hs-evolve-aggregated-generation-with-habits
       $refined $generation $offspring-context $next-generation-context
       $evolution-configuration $memory $habit-configuration)
@@ -435,7 +444,7 @@
       ($survivors (index-atom (index-atom $selection 3) 1))
       ((HabitEvolutionResult $updated-memory $habit-trace)
          (hs-update-habit-memory
-            $memory $survivors $habit-configuration))
+            $memory $survivors $habit-configuration $generation))
       ($refreshed-next-context
          (hs-refresh-evaluation-context-habits
             $updated-memory $next-generation-context))

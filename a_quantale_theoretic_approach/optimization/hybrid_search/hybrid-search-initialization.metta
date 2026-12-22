@@ -39,6 +39,8 @@
 !(import! &self habit_memory/embeddings)
 !(import! &self habit_memory/habit_memory)
 !(import! &self habit_memory/atomspace_memory)
+!(import! &self habit_memory/retrieval)
+!(import! &self a_quantale_theoretic_approach/optimization/hybrid_search/hybrid-search-perspective-sampling)
 
 ;; Reuse the CMA-ES Cholesky-based multivariate-normal implementation.
 !(import! &self peTTa_version/utils/cma-es-utils)
@@ -180,10 +182,6 @@
          $generic-name $perspective
          $property-resolutions $world-mappings $seed)))
 
-(= (hs-generic-property-mappings $generic-result)
-   (let $mapping-block (index-atom $generic-result 2)
-      (cdr-atom $mapping-block)))
-
 (= (hs-habit-strengths $memory ()) ())
 (= (hs-habit-strengths $memory
       (cons (GenericPropertyMapping $generic $property-a $property-b) $remaining))
@@ -191,14 +189,6 @@
       (HabitStrength $generic $property-a $property-b
          (get-habit-strength $memory $property-a $property-b))
       (hs-habit-strengths $memory $remaining)))
-
-(= (hs-habit-target-from-strengths
-      $source-a $source-b $generic-result $strengths $kappa)
-   (sread (py-call
-      (builtins.hs_habit_target
-         (repr $source-a) (repr $source-b)
-         (repr $generic-result)
-         (repr $strengths) $kappa))))
 
 (= (hs-build-habit-target $source-a $source-b $generic-result $memory $kappa)
    (let* (
@@ -250,6 +240,19 @@
 ;; Public end-to-end entry point for the agreed initialization boundary.
 (= (initialize-habit-biased-populations
       $generic-name $perspective $concept-a $concept-b $seed $kappa)
+   (hs-initialize-with-sampling-evidence
+      $generic-name $perspective $concept-a $concept-b $seed $kappa
+      (LegacySamplingEvidence)))
+
+;; Explicit aggregate-space handoff, suitable for a future PathMap adapter.
+(= (initialize-habit-biased-populations
+      $generic-name $perspective $concept-a $concept-b $seed $kappa $aggregates)
+   (hs-initialize-with-sampling-evidence
+      $generic-name $perspective $concept-a $concept-b $seed $kappa
+      (PerspectiveSamplingEvidence $aggregates)))
+
+(= (hs-initialize-with-sampling-evidence
+      $generic-name $perspective $concept-a $concept-b $seed $kappa $sampling-evidence)
    (let* (
       ($_initialization-started (hs-log-stage "initialization_started"))
       ($compact-a
@@ -264,11 +267,11 @@
          (hs-generic-vpredicate
             $generic-name $perspective $source-a $source-b (+ $seed 2)))
       ($_generic-ready (hs-log-stage "generic_space_materialized"))
-      ($memory (hs-memory-for-sources $source-a $source-b))
+      ($memory (hs-initialization-memory $sampling-evidence $source-a $source-b))
       ($_memory-ready (hs-log-stage "habit_memory_materialized"))
       ($target
-         (hs-build-habit-target
-            $source-a $source-b $generic $memory $kappa))
+         (hs-initialization-target $sampling-evidence
+            $source-a $source-b $generic $memory $perspective $kappa))
       ($_target-ready (hs-log-stage "habit_target_materialized"))
       ($populations
          (hs-sample-five-populations $generic $target (+ $seed 3)))
