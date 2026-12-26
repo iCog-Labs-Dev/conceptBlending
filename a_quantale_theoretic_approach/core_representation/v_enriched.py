@@ -27,6 +27,35 @@ def _q_leq(left: ProductQuantale, right: ProductQuantale, *, tolerance: float) -
     return left.logic.value.issubset(right.logic.value) and left.tv.value <= right.tv.value + tolerance
 
 
+def q_leq(left: ProductQuantale, right: ProductQuantale, *, tolerance: float = 1e-12) -> bool:
+    return _q_leq(left, right, tolerance=tolerance)
+
+
+def q_meet(left: ProductQuantale, right: ProductQuantale) -> ProductQuantale:
+    left._require_compatible(right)
+    return ProductQuantale.from_worlds(
+        left.logic.value & right.logic.value,
+        min(left.tv.value, right.tv.value),
+        left.universal_set,
+    )
+
+
+def has_support(value: ProductQuantale) -> bool:
+    return bool(value.logic.value) and value.tv.value > 0.0
+
+
+def support_degree(value: ProductQuantale) -> float:
+    return value.tv.value if has_support(value) else 0.0
+
+
+@dataclass(frozen=True)
+class HomViolation:
+    source_object: VObject
+    target_object: VObject
+    source_hom: ProductQuantale
+    image_hom: ProductQuantale
+
+
 class VCategory:
     """A small category enriched over the repository's product quantale.
 
@@ -149,7 +178,8 @@ class VMorphism:
     def map_object(self, obj: VObject) -> VObject:
         return self._object_map[obj]
 
-    def validate_enrichment(self) -> None:
+    def enrichment_violations(self) -> tuple[HomViolation, ...]:
+        violations: list[HomViolation] = []
         for source_obj in self.source.objects:
             for target_obj in self.source.objects:
                 source_hom = self.source.hom(source_obj, target_obj)
@@ -158,9 +188,16 @@ class VMorphism:
                     self.map_object(target_obj),
                 )
                 if not _q_leq(source_hom, target_hom, tolerance=self.source.tolerance):
-                    raise ValueError(
-                        f"VMorphism {self.name!r} does not preserve Hom({source_obj!r}, {target_obj!r})."
-                    )
+                    violations.append(HomViolation(source_obj, target_obj, source_hom, target_hom))
+        return tuple(violations)
+
+    def validate_enrichment(self) -> None:
+        violations = self.enrichment_violations()
+        if violations:
+            first = violations[0]
+            raise ValueError(
+                f"VMorphism {self.name!r} does not preserve Hom({first.source_object!r}, {first.target_object!r})."
+            )
 
     def compose(self, after: "VMorphism", *, name: str | None = None) -> "VMorphism":
         """Return ``after ∘ self``."""
